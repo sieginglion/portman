@@ -1669,26 +1669,17 @@ def drop_incomplete_latest_us_quarter(
 
 
 def resolve_us_quarter_consensus(
-    symbol: str,
-    anchor_date: str,
     quarter: AlignedQuarter,
     required_fields: list[str],
 ) -> ResolvedQuarter:
+    """Resolve fields silently; warnings depend on the selected metric window."""
     resolved_quarter = {}
     for field_name in required_fields:
         source_values = quarter.fields.get(field_name, {})
         consensus = resolve_source_consensus(field_name, source_values)
-        if consensus is not None:
-            resolved_quarter[field_name] = consensus.value
-            continue
-        logger.warning(
-            "No consensus for {} quarter {} field={}\n{}",
-            symbol,
-            anchor_date,
-            field_name,
-            format_source_field_block(field_name, source_values, anchor_date),
+        resolved_quarter[field_name] = (
+            consensus.value if consensus is not None else None
         )
-        resolved_quarter[field_name] = None
     return resolved_quarter
 
 
@@ -1724,9 +1715,7 @@ async def resolve_us_income_statement_quarters(
     for column, fields in groups.items():
         metric_fields = list(fields)
         metric_quarters = {
-            anchor_date: resolve_us_quarter_consensus(
-                symbol, anchor_date, quarter, metric_fields
-            )
+            anchor_date: resolve_us_quarter_consensus(quarter, metric_fields)
             for anchor_date, quarter in aligned_quarters.items()
         }
         eligible_quarters = drop_incomplete_latest_us_quarter(
@@ -1743,6 +1732,18 @@ async def resolve_us_income_statement_quarters(
             selection_error = exc
             logger.warning("Skipping {} for {}: {}", column, symbol, exc)
             continue
+        for anchor_date, quarter in selected.items():
+            for field_name, value in quarter.items():
+                if value is not None:
+                    continue
+                source_values = aligned_quarters[anchor_date].fields.get(field_name, {})
+                logger.warning(
+                    "No consensus for {} quarter {} field={}\n{}",
+                    symbol,
+                    anchor_date,
+                    field_name,
+                    format_source_field_block(field_name, source_values, anchor_date),
+                )
         resolved_quarters[column] = selected
         selected_quarters.update(
             (anchor_date, aligned_quarters[anchor_date]) for anchor_date in selected

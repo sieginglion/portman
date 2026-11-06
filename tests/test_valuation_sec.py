@@ -122,8 +122,6 @@ class TestSecValuation:
     def test_latest_quarter_ignores_unusable_second_source(self, second_value):
         quarters = {
             "2025-03-31": valuation.resolve_us_quarter_consensus(
-                "AAPL",
-                "2025-03-31",
                 aligned_quarter({"revenue": {"fmp": 100, "finnhub": second_value}}),
                 ["revenue"],
             )
@@ -164,8 +162,6 @@ class TestSecValuation:
         ):
             quarters = {
                 date: valuation.resolve_us_quarter_consensus(
-                    "AAPL",
-                    date,
                     aligned_quarter({"revenue": dict(source_values)}),
                     ["revenue"],
                 )
@@ -869,12 +865,81 @@ class TestSecValuation:
         assert list(resolved["rps"]) == ["2025-06-30"]
         assert list(resolved["eps"]) == ["2025-06-30"]
         assert diagnostics_state.seen == {("AAPL", "2025-06-30")}
+        warning.assert_not_called()
+
+    def test_extra_single_source_quarter_outside_window_does_not_warn(self):
+        dates = pd.date_range("2024-06-30", periods=10, freq="QE").strftime("%Y-%m-%d")
+        rows = {
+            date: {"revenue": 100, "weightedAverageShsOutDil": 10, "epsDiluted": 1}
+            for date in dates
+        }
+        # Tiingo lags one quarter, so its nine-quarter response starts earlier.
+        source_rows = {
+            "fmp": {date: rows[date] for date in dates[1:]},
+            "finnhub": {date: rows[date] for date in dates[1:]},
+            "tiingo": {date: rows[date] for date in dates[:-1]},
+        }
+        with (
+            patch.object(
+                valuation,
+                "ENABLED_US_INCOME_STATEMENT_SOURCES",
+                selected_sources("fmp", "finnhub", "tiingo"),
+            ),
+            patch.object(valuation.shared, "ENABLE_SEC_REFERENCE", False),
+            patch.object(valuation.shared, "ENABLE_XPS_DIAGNOSTICS", False),
+            patch.object(valuation.logger, "warning") as warning,
+        ):
+            resolved = asyncio.run(
+                valuation.resolve_us_income_statement_quarters("NFLX", source_rows, 8)
+            )
+
+        assert list(resolved["rps"]) == list(dates[-8:])
+        assert list(resolved["eps"]) == list(dates[-8:])
+        warning.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("fallback_field", "fallback_column"),
+        [("revenue", "rps"), ("epsDiluted", "eps")],
+    )
+    def test_consensus_warnings_follow_each_metrics_selected_window(
+        self, fallback_field, fallback_column
+    ):
+        dates = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+        rows = {
+            date: {"revenue": 100, "weightedAverageShsOutDil": 10, "epsDiluted": 1}
+            for date in dates
+        }
+        peer_rows = {date: dict(row) for date, row in rows.items()}
+        peer_rows[dates[1]].update(revenue=200, epsDiluted=2)
+        peer_rows[dates[-1]][fallback_field] = None
+        with (
+            patch.object(
+                valuation,
+                "ENABLED_US_INCOME_STATEMENT_SOURCES",
+                selected_sources("fmp", "finnhub"),
+            ),
+            patch.object(valuation.shared, "ENABLE_SEC_REFERENCE", False),
+            patch.object(valuation.shared, "ENABLE_XPS_DIAGNOSTICS", False),
+            patch.object(valuation.logger, "warning") as warning,
+        ):
+            resolved = asyncio.run(
+                valuation.resolve_us_income_statement_quarters(
+                    "AAPL", {"fmp": rows, "finnhub": peer_rows}, limit=2
+                )
+            )
+
+        other_column = "eps" if fallback_column == "rps" else "rps"
+        assert list(resolved[fallback_column]) == dates[1:3]
+        assert list(resolved[other_column]) == dates[2:]
+        assert resolved[fallback_column][dates[1]][fallback_field] is None
         rendered_logs = [
             call.args[0].format(*call.args[1:]) for call in warning.call_args_list
         ]
+        consensus_logs = [log for log in rendered_logs if "No consensus" in log]
+        assert len(consensus_logs) == 1
+        assert f"quarter {dates[1]} field={fallback_field}" in consensus_logs[0]
         assert any(
-            "No consensus for AAPL quarter 2025-03-31 field=revenue" in log
-            for log in rendered_logs
+            "Dropping latest AAPL quarter 2025-12-31" in log for log in rendered_logs
         )
 
     def test_older_revenue_consensus_failure_stays_in_its_quarter(self):
@@ -1039,12 +1104,11 @@ class TestSecValuation:
         failure_log = next(log for log in rendered_logs if "Dropping latest" in log)
         assert "weightedAverageShsOutDil" in failure_log
         assert "AAPL quarter 2025-03-31" in failure_log
-        failure_log = next(
-            log for log in rendered_logs if "field=weightedAverageShsOutDil" in log
+        assert any(
+            "Skipping rps for AAPL: need 1 aligned quarters, found 0" in log
+            for log in rendered_logs
         )
-        assert "FMP      date=2025-03-31 value=10" in failure_log
-        assert "Finnhub  date=2025-03-31 value=20" in failure_log
-        assert "SEC      date=2025-03-31 value=missing" in failure_log
+        assert not any("No consensus" in log for log in rendered_logs)
 
     def test_select_latest_required_quarters_reports_symbol_and_available_dates(self):
         with pytest.raises(
