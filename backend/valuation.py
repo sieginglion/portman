@@ -1686,6 +1686,39 @@ def resolve_us_quarter_consensus(
     return resolved_quarter
 
 
+def select_us_metric_quarters(
+    symbol: str,
+    quarters: ResolvedQuarters,
+    required_fields: list[str],
+    limit: int,
+    *,
+    aligned_quarters: AlignedQuarters,
+) -> ResolvedQuarters:
+    """Select one metric's history and warn only about its selected window."""
+    eligible_quarters = drop_incomplete_latest_us_quarter(
+        symbol, quarters, required_fields
+    )
+    selected = select_latest_required_quarters(
+        eligible_quarters,
+        limit,
+        symbol=symbol,
+        quarter_label="aligned quarters",
+    )
+    for anchor_date, quarter in selected.items():
+        for field_name, value in quarter.items():
+            if value is not None:
+                continue
+            source_values = aligned_quarters[anchor_date].fields.get(field_name, {})
+            logger.warning(
+                "No consensus for {} quarter {} field={}\n{}",
+                symbol,
+                anchor_date,
+                field_name,
+                format_source_field_block(field_name, source_values, anchor_date),
+            )
+    return selected
+
+
 async def resolve_us_income_statement_quarters(
     symbol: str,
     source_rows: IncomeStatementSources,
@@ -1699,10 +1732,8 @@ async def resolve_us_income_statement_quarters(
         dict.fromkeys(field for fields in groups.values() for field in fields)
     )
 
-    # 1. Group provider rows that describe the same fiscal quarter.
     aligned_quarters = build_aligned_source_quarters(source_rows)
 
-    # 2. Add SEC revenue/shares/EPS reference values before validation.
     if shared.ENABLE_SEC_REFERENCE:
         await add_sec_reference_values(
             symbol,
@@ -1710,43 +1741,30 @@ async def resolve_us_income_statement_quarters(
             required_fields,
         )
 
-    # 3. Only the latest quarter may fall back on missing sources or no consensus.
-    # Resolve every quarter first, then select each metric's window independently.
+    # Resolve shared fields once, then select each metric's window independently.
+    metric_histories = split_xps_quarters(
+        {
+            anchor_date: resolve_us_quarter_consensus(quarter, required_fields)
+            for anchor_date, quarter in aligned_quarters.items()
+        },
+        field_groups=groups,
+    )
     resolved_quarters: ResolvedXpsQuarters = {}
     selected_quarters = {}
     selection_error = None
-    for column, fields in groups.items():
-        metric_fields = list(fields)
-        metric_quarters = {
-            anchor_date: resolve_us_quarter_consensus(quarter, metric_fields)
-            for anchor_date, quarter in aligned_quarters.items()
-        }
-        eligible_quarters = drop_incomplete_latest_us_quarter(
-            symbol, metric_quarters, metric_fields
-        )
+    for column, metric_quarters in metric_histories.items():
         try:
-            selected = select_latest_required_quarters(
-                eligible_quarters,
+            selected = select_us_metric_quarters(
+                symbol,
+                metric_quarters,
+                list(groups[column]),
                 limit,
-                symbol=symbol,
-                quarter_label="aligned quarters",
+                aligned_quarters=aligned_quarters,
             )
         except ValueError as exc:
             selection_error = exc
             logger.warning("Skipping {} for {}: {}", column, symbol, exc)
             continue
-        for anchor_date, quarter in selected.items():
-            for field_name, value in quarter.items():
-                if value is not None:
-                    continue
-                source_values = aligned_quarters[anchor_date].fields.get(field_name, {})
-                logger.warning(
-                    "No consensus for {} quarter {} field={}\n{}",
-                    symbol,
-                    anchor_date,
-                    field_name,
-                    format_source_field_block(field_name, source_values, anchor_date),
-                )
         resolved_quarters[column] = selected
         selected_quarters.update(
             (anchor_date, aligned_quarters[anchor_date]) for anchor_date in selected
@@ -1755,7 +1773,6 @@ async def resolve_us_income_statement_quarters(
         assert selection_error is not None
         raise selection_error
 
-    # 4. Optionally record diagnostics for the same quarters that will be returned.
     if shared.ENABLE_XPS_DIAGNOSTICS:
         record_xps_diagnostics(symbol, selected_quarters)
 

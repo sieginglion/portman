@@ -867,6 +867,118 @@ class TestSecValuation:
         assert diagnostics_state.seen == {("AAPL", "2025-06-30")}
         warning.assert_not_called()
 
+    @pytest.mark.parametrize("reverse_groups", [False, True])
+    def test_overlapping_metric_groups_keep_independent_windows(self, reverse_groups):
+        dates = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+        rows = {
+            date: {"revenue": 100 * index, "weightedAverageShsOutDil": 10}
+            for index, date in enumerate(dates, start=1)
+        }
+        peer_rows = {
+            date: {**row, "revenue": row["revenue"] + 2} for date, row in rows.items()
+        }
+        # Only RPS must fall back; its older selected revenue stays unresolved.
+        peer_rows[dates[-1]]["weightedAverageShsOutDil"] = None
+        peer_rows[dates[1]]["revenue"] = 1000
+        groups = {"revenue": ("revenue",), "rps": valuation.BASE_XPS_FIELDS}
+        if reverse_groups:
+            groups = dict(reversed(groups.items()))
+        diagnostics_state = valuation.new_xps_diagnostics()
+        with (
+            patch.object(
+                valuation,
+                "ENABLED_US_INCOME_STATEMENT_SOURCES",
+                selected_sources("fmp", "finnhub"),
+            ),
+            patch.object(valuation.shared, "ENABLE_SEC_REFERENCE", False),
+            patch.object(valuation.shared, "ENABLE_XPS_DIAGNOSTICS", True),
+            patch.object(valuation, "_xps_diagnostics", diagnostics_state),
+            patch.object(
+                valuation,
+                "resolve_source_consensus",
+                wraps=valuation.resolve_source_consensus,
+            ) as consensus,
+            patch.object(valuation.logger, "warning") as warning,
+        ):
+            resolved = asyncio.run(
+                valuation.resolve_us_income_statement_quarters(
+                    "AAPL", {"fmp": rows, "finnhub": peer_rows}, 2, field_groups=groups
+                )
+            )
+
+        assert resolved == {
+            "revenue": {
+                dates[2]: {"revenue": 301},
+                dates[3]: {"revenue": 401},
+            },
+            "rps": {
+                dates[1]: {"revenue": None, "weightedAverageShsOutDil": 10},
+                dates[2]: {"revenue": 301, "weightedAverageShsOutDil": 10},
+            },
+        }
+        # Shared fields should not repeat consensus work for each metric.
+        assert consensus.call_count == 2 * len(dates)
+        assert sum(
+            call.args[0] == "revenue" for call in consensus.call_args_list
+        ) == len(dates)
+        assert diagnostics_state.seen == {("AAPL", date) for date in dates[1:]}
+        rendered_logs = [
+            call.args[0].format(*call.args[1:]) for call in warning.call_args_list
+        ]
+        assert len(rendered_logs) == 2
+        assert any(
+            "Dropping latest AAPL quarter 2025-12-31" in log
+            and "weightedAverageShsOutDil" in log
+            for log in rendered_logs
+        )
+        assert any(
+            "No consensus for AAPL quarter 2025-06-30 field=revenue" in log
+            for log in rendered_logs
+        )
+
+    def test_us_growth_groups_resolve_without_diluted_shares(self):
+        dates = ["2025-03-31", "2025-06-30", "2025-09-30"]
+        rows = {
+            date: {"revenue": 100 * index, "epsDiluted": index}
+            for index, date in enumerate(dates, start=1)
+        }
+        peer_rows = {
+            date: {"revenue": row["revenue"] + 2, "epsDiluted": row["epsDiluted"]}
+            for date, row in rows.items()
+        }
+        peer_rows[dates[-1]]["epsDiluted"] = None
+        with (
+            patch.object(
+                valuation,
+                "ENABLED_US_INCOME_STATEMENT_SOURCES",
+                selected_sources("fmp", "finnhub"),
+            ),
+            patch.object(valuation.shared, "ENABLE_SEC_REFERENCE", False),
+            patch.object(valuation.shared, "ENABLE_XPS_DIAGNOSTICS", False),
+            patch.object(
+                valuation,
+                "fetch_us_income_statement_sources",
+                new=AsyncMock(return_value={"fmp": rows, "finnhub": peer_rows}),
+            ) as fetch_sources,
+        ):
+            resolved = asyncio.run(
+                valuation.fetch_resolved_income_statement_quarters(
+                    "u", "AAPL", 2, field_groups=valuation.GROWTH_FIELD_GROUPS
+                )
+            )
+
+        fetch_sources.assert_awaited_once_with("AAPL", 3)
+        assert resolved == {
+            "revenue": {
+                dates[1]: {"revenue": 201},
+                dates[2]: {"revenue": 301},
+            },
+            "eps": {
+                dates[0]: {"epsDiluted": 1},
+                dates[1]: {"epsDiluted": 2},
+            },
+        }
+
     def test_extra_single_source_quarter_outside_window_does_not_warn(self):
         dates = pd.date_range("2024-06-30", periods=10, freq="QE").strftime("%Y-%m-%d")
         rows = {
