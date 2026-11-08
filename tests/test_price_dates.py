@@ -69,11 +69,6 @@ def test_provider_dates_survive_midnight_cache_and_valuation(market, tmp_path):
         patch.object(arrow, "now", return_value=provider_now) as provider_clock,
         patch.object(pd.Timestamp, "now", return_value=before_midnight) as reader_clock,
         patch.object(valuation, "fetch_xps", new=AsyncMock(return_value=xps)),
-        patch.object(
-            valuation,
-            "fetch_token_terminal_monthly_xps",
-            new=AsyncMock(return_value=xps),
-        ),
     ):
         # Previously cached adjusted prices must not enter valuation ratios.
         if market != "c":

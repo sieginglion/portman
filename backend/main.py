@@ -205,17 +205,18 @@ async def get_growths(
         series = await valuation.fetch_growth_series(market, symbol)
     except valuation.UnavailableHistoryError:
         return None, None
-    return calc_growth(series.get("revenue")), calc_growth(
-        series.get("eps"), positive_baseline=True
+    periods = 13 if market == "c" else 5
+    return calc_growth(series.get("revenue"), periods=periods), calc_growth(
+        series.get("eps"), periods=periods, positive_baseline=True
     )
 
 
 def calc_growth(
-    series: pd.Series | None, *, positive_baseline: bool = False
+    series: pd.Series | None, *, periods: int = 5, positive_baseline: bool = False
 ) -> float | None:
-    if series is None or len(series) < 5:
+    if series is None or len(series) < periods:
         return None
-    previous, latest = float(series.iloc[-5]), float(series.iloc[-1])
+    previous, latest = float(series.iloc[-periods]), float(series.iloc[-1])
     if not np.isfinite([previous, latest]).all() or previous == 0:
         return None
     if positive_baseline and previous < 0:

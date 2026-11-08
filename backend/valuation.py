@@ -25,7 +25,12 @@ from .shared import (
     add_suffix,
 )
 
-EXTRA_Q = 1
+# Extra history to cover the first price date: months for crypto, quarters for stocks.
+PRICE_COVERAGE_PADDING = 1
+# Extra quarters in provider request start dates to allow for reporting delay.
+START_DATE_PADDING = 1
+# Extra provider history when the newest US quarter lacks consensus.
+US_LATEST_PADDING = 1
 SOURCE_DIFF_THRESHOLD = 0.065
 # SimFin can round fiscal period ends to calendar month ends: QCOM's 2024-06-23
 # quarter appears as 2024-06-30 with identical revenue. Allow less than 30 days so
@@ -105,37 +110,37 @@ US_INCOME_STATEMENT_SOURCES = (
         "fmp",
         "FMP",
         True,
-        lambda symbol, limit: fetch_fmp_income_statements("u", symbol, limit),
+        lambda symbol, periods: fetch_fmp_income_statements("u", symbol, periods),
     ),
     USIncomeStatementSource(
         "massive",
         "Massive",
         shared.ENABLE_MASSIVE_FUNDAMENTALS,
-        lambda symbol, limit: fetch_massive_income_statements(symbol, limit),
+        lambda symbol, periods: fetch_massive_income_statements(symbol, periods),
     ),
     USIncomeStatementSource(
         "eodhd",
         "EODHD",
         shared.ENABLE_EODHD_FUNDAMENTALS,
-        lambda symbol, limit: fetch_eodhd_income_statements(symbol, limit),
+        lambda symbol, periods: fetch_eodhd_income_statements(symbol, periods),
     ),
     USIncomeStatementSource(
         "finnhub",
         "Finnhub",
         True,
-        lambda symbol, limit: fetch_finnhub_income_statements(symbol, limit),
+        lambda symbol, periods: fetch_finnhub_income_statements(symbol, periods),
     ),
     USIncomeStatementSource(
         "tiingo",
         "Tiingo",
         shared.ENABLE_TIINGO_FUNDAMENTALS,
-        lambda symbol, limit: fetch_tiingo_income_statements(symbol, limit),
+        lambda symbol, periods: fetch_tiingo_income_statements(symbol, periods),
     ),
     USIncomeStatementSource(
         "simfin",
         "SimFin",
         shared.ENABLE_SIMFIN_FUNDAMENTALS,
-        lambda symbol, limit: fetch_simfin_income_statements(symbol, limit),
+        lambda symbol, periods: fetch_simfin_income_statements(symbol, periods),
     ),
 )
 ENABLED_US_INCOME_STATEMENT_SOURCES = tuple(
@@ -243,14 +248,6 @@ SIMFIN_STATEMENTS_URL = "https://prod.simfin.com/api/v3/companies/statements/ver
 SIMFIN_WEIGHTED_SHARES_URL = (
     "https://prod.simfin.com/api/v3/companies/weighted-shares-outstanding"
 )
-# Total start-date buffer relative to the requested resolved history: look back
-# limit + 2 quarters to allow limit + 1 published quarters with a one-quarter
-# reporting delay, assuming sufficient history and no missing data. The extra
-# published quarter supports US latest-quarter fallback or FinMind share-gap
-# interpolation at the oldest selected quarter.
-# US provider limits already include one quarter for latest-quarter fallback,
-# so date-based US providers subtract that quarter from this buffer.
-QUARTER_LOOKBACK_BUFFER = 2
 FINMIND_TAIWAN_SHARE_PAR_VALUE = 10
 SEC_DEDUPE_COLS = ["filed", "val", "start", "end"]
 SEC_ALLOWED_FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A"}
@@ -518,12 +515,12 @@ def select_eodhd_balance_sheet_row(
 
 def quarterly_start_date(
     market: Literal["t", "u"],
-    limit: int,
-    quarter_buffer: int,
+    periods: int,
+    quarter_padding: int,
 ) -> str:
     start = pd.Timestamp.now(
         tz=shared.MARKET_TO_TIMEZONE[market]
-    ).normalize() - pd.DateOffset(months=3 * (limit + quarter_buffer))
+    ).normalize() - pd.DateOffset(months=3 * (periods + quarter_padding))
     return date_str(start)
 
 
@@ -641,11 +638,12 @@ def build_token_terminal_xps_frame(
 
 
 async def fetch_token_terminal_monthly_xps(
-    symbol: str, m: int, *, total_revenue: bool = False
+    symbol: str, periods: int, *, total_revenue: bool = False
 ) -> XpsSeries:
+    input_periods = periods + 11
     inputs = build_token_terminal_xps_frame(
         await fetch_token_terminal_financial_statement(symbol),
-        m + 11,
+        input_periods,
         total_revenue=total_revenue,
     )
     return complete_and_roll_xps(
@@ -729,12 +727,12 @@ async def fetch_finmind_taiwan_rows(
 
 async def fetch_finmind_taiwan_income_statements(
     symbol: str,
-    limit: int,
+    periods: int,
 ) -> dict[str, dict]:
     start_date = quarterly_start_date(
         "t",
-        limit,
-        QUARTER_LOOKBACK_BUFFER,
+        periods,
+        START_DATE_PADDING,
     )
     financial_statement_rows, balance_sheet_rows = await asyncio.gather(
         fetch_finmind_taiwan_rows("TaiwanStockFinancialStatements", symbol, start_date),
@@ -744,7 +742,7 @@ async def fetch_finmind_taiwan_income_statements(
         financial_statement_rows,
         balance_sheet_rows,
     )
-    return select_latest_required_quarters(rows, limit, symbol=symbol)
+    return select_latest_required_quarters(rows, periods, symbol=symbol)
 
 
 def build_aligned_source_quarters(
@@ -789,16 +787,16 @@ def normalize_bank_quarter_revenues(quarter: AlignedQuarter, *, is_bank: bool) -
 
 def select_latest_required_quarters[T](
     quarters: dict[str, T],
-    limit: int,
+    periods: int,
     *,
     symbol: str | None = None,
     quarter_label: str = "quarters",
 ) -> dict[str, T]:
-    selected = dict(sorted(quarters.items())[-limit:])
-    if len(selected) != limit:
+    selected = dict(sorted(quarters.items())[-periods:])
+    if len(selected) != periods:
         subject = f" for {symbol}" if symbol is not None else ""
         raise UnavailableHistoryError(
-            f"need {limit} {quarter_label}, found {len(selected)}{subject}; "
+            f"need {periods} {quarter_label}, found {len(selected)}{subject}; "
             f"available={sorted(quarters)}"
         )
     return selected
@@ -1046,11 +1044,11 @@ async def fetch_first_available_sec_field(
 async def fetch_fmp_income_statements(
     market: Literal["j", "t", "u"],
     symbol: str,
-    limit: int,
+    periods: int,
 ) -> dict[str, dict]:
     params = {
         "apikey": FMP_API_KEY,
-        "limit": limit,
+        "limit": periods,
         "period": "quarter",
     }
     if market == "u":
@@ -1075,11 +1073,11 @@ async def fetch_fmp_income_statements(
     )
 
 
-async def fetch_massive_income_statements(symbol: str, limit: int) -> dict[str, dict]:
+async def fetch_massive_income_statements(symbol: str, periods: int) -> dict[str, dict]:
     params = {
         "tickers": symbol,
         "timeframe": "quarterly",
-        "limit": limit,
+        "limit": periods,
         "sort": "period_end.desc",
         "apiKey": MASSIVE_API_KEY,
     }
@@ -1099,7 +1097,7 @@ async def fetch_massive_income_statements(symbol: str, limit: int) -> dict[str, 
     )
 
 
-async def fetch_finnhub_income_statements(symbol: str, limit: int) -> dict[str, dict]:
+async def fetch_finnhub_income_statements(symbol: str, periods: int) -> dict[str, dict]:
     params = {
         "symbol": symbol,
         "statement": "ic",
@@ -1113,7 +1111,7 @@ async def fetch_finnhub_income_statements(symbol: str, limit: int) -> dict[str, 
         json.loads(text)["financials"] or [],
         key=lambda row: row["period"],
         reverse=True,
-    )[:limit]
+    )[:periods]
     for row in rows:
         if any(
             has_source_field_value(value := to_source_number(row.get(field)))
@@ -1169,11 +1167,11 @@ def normalize_tiingo_income_statement_rows(statements: list[dict]) -> dict[str, 
     return normalized_rows
 
 
-async def fetch_tiingo_income_statements(symbol: str, limit: int) -> dict[str, dict]:
+async def fetch_tiingo_income_statements(symbol: str, periods: int) -> dict[str, dict]:
     params = {
         # Use Tiingo's latest restated values, whose dates are fiscal period ends.
         "asReported": "false",
-        "startDate": quarterly_start_date("u", limit, QUARTER_LOOKBACK_BUFFER - 1),
+        "startDate": quarterly_start_date("u", periods, START_DATE_PADDING),
     }
     text = await shared.cached_get(
         TIINGO_FUNDAMENTALS_STATEMENTS_URL.format(symbol),
@@ -1181,7 +1179,7 @@ async def fetch_tiingo_income_statements(symbol: str, limit: int) -> dict[str, d
         headers={"Authorization": f"Token {TIINGO_API_KEY}"},
     )
     rows = normalize_tiingo_income_statement_rows(json.loads(text))
-    return dict(sorted(rows.items())[-limit:])
+    return dict(sorted(rows.items())[-periods:])
 
 
 def normalize_simfin_income_statement_rows(
@@ -1276,11 +1274,11 @@ def normalize_simfin_income_statement_rows(
     return normalized_rows
 
 
-async def fetch_simfin_income_statements(symbol: str, limit: int) -> dict[str, dict]:
+async def fetch_simfin_income_statements(symbol: str, periods: int) -> dict[str, dict]:
     params = {
         "ticker": symbol,
         "period": "Q1,Q2,Q3,Q4",
-        "start": quarterly_start_date("u", limit, QUARTER_LOOKBACK_BUFFER - 1),
+        "start": quarterly_start_date("u", periods, START_DATE_PADDING),
         "ttm": "false",
     }
     headers = {"Authorization": f"api-key {SIMFIN_API_KEY}"}
@@ -1295,7 +1293,7 @@ async def fetch_simfin_income_statements(symbol: str, limit: int) -> dict[str, d
     rows = normalize_simfin_income_statement_rows(
         json.loads(statements_text), json.loads(shares_text)
     )
-    return dict(sorted(rows.items())[-limit:])
+    return dict(sorted(rows.items())[-periods:])
 
 
 def diluted_eps_from_reported_income(
@@ -1337,7 +1335,7 @@ async def fetch_eodhd_fundamentals(symbol: str) -> dict:
     return json.loads(text)
 
 
-async def fetch_eodhd_income_statements(symbol: str, limit: int) -> dict[str, dict]:
+async def fetch_eodhd_income_statements(symbol: str, periods: int) -> dict[str, dict]:
     data = await fetch_eodhd_fundamentals(symbol)
     income_statement = data.get("Financials::Income_Statement::quarterly", {})
     balance_sheet = data.get("Financials::Balance_Sheet::quarterly", {})
@@ -1366,7 +1364,7 @@ async def fetch_eodhd_income_statements(symbol: str, limit: int) -> dict[str, di
             diluted_eps_from_reported_income(income_row, diluted_shares),
         )
         rows[income_date] = normalized_row
-        if len(rows) >= limit:
+        if len(rows) >= periods:
             break
     return rows
 
@@ -1492,10 +1490,10 @@ def format_source_fetch_error(error: Exception) -> str:
 async def fetch_us_income_statement_source(
     source: USIncomeStatementSource,
     symbol: str,
-    limit: int,
+    periods: int,
 ) -> tuple[str, SourceIncomeStatementRows | None]:
     try:
-        return source.name, await source.fetcher(symbol, limit)
+        return source.name, await source.fetcher(symbol, periods)
     except (HTTPError, json.JSONDecodeError) as error:
         logger.warning(
             "{} income statements unavailable for {}: {}; skipping source",
@@ -1514,11 +1512,11 @@ async def fetch_us_income_statement_source(
 
 
 async def fetch_us_income_statement_sources(
-    symbol: str, limit: int
+    symbol: str, periods: int
 ) -> IncomeStatementSources:
     results = await asyncio.gather(
         *(
-            fetch_us_income_statement_source(source, symbol, limit)
+            fetch_us_income_statement_source(source, symbol, periods)
             for source in ENABLED_US_INCOME_STATEMENT_SOURCES
         )
     )
@@ -1682,7 +1680,7 @@ def select_us_metric_quarters(
     symbol: str,
     quarters: ResolvedQuarters,
     required_fields: list[str],
-    limit: int,
+    periods: int,
     *,
     aligned_quarters: AlignedQuarters,
 ) -> ResolvedQuarters:
@@ -1692,7 +1690,7 @@ def select_us_metric_quarters(
     )
     selected = select_latest_required_quarters(
         eligible_quarters,
-        limit,
+        periods,
         symbol=symbol,
         quarter_label="aligned quarters",
     )
@@ -1714,7 +1712,7 @@ def select_us_metric_quarters(
 async def resolve_us_income_statement_quarters(
     symbol: str,
     source_rows: IncomeStatementSources,
-    limit: int,
+    periods: int,
     *,
     field_groups: dict[str, tuple[str, ...]] | None = None,
 ) -> ResolvedXpsQuarters:
@@ -1750,7 +1748,7 @@ async def resolve_us_income_statement_quarters(
                 symbol,
                 metric_quarters,
                 list(groups[column]),
-                limit,
+                periods,
                 aligned_quarters=aligned_quarters,
             )
         except ValueError as exc:
@@ -1774,19 +1772,21 @@ async def resolve_us_income_statement_quarters(
 async def fetch_resolved_income_statement_quarters(
     market: Literal["j", "t", "u"],
     symbol: str,
-    limit: int,
+    periods: int,
     *,
     field_groups: dict[str, tuple[str, ...]] | None = None,
 ) -> ResolvedXpsQuarters:
     if market == "t":
-        quarters = await fetch_finmind_taiwan_income_statements(symbol, limit)
+        quarters = await fetch_finmind_taiwan_income_statements(symbol, periods)
     elif market == "j":
-        fmp_rows = await fetch_fmp_income_statements(market, symbol, limit)
-        quarters = select_latest_required_quarters(fmp_rows, limit, symbol=symbol)
+        fmp_rows = await fetch_fmp_income_statements(market, symbol, periods)
+        quarters = select_latest_required_quarters(fmp_rows, periods, symbol=symbol)
     else:
-        source_rows = await fetch_us_income_statement_sources(symbol, limit + 1)
+        source_rows = await fetch_us_income_statement_sources(
+            symbol, periods + US_LATEST_PADDING
+        )
         return await resolve_us_income_statement_quarters(
-            symbol, source_rows, limit, field_groups=field_groups
+            symbol, source_rows, periods, field_groups=field_groups
         )
     return split_xps_quarters(quarters, field_groups=field_groups)
 
@@ -1837,28 +1837,31 @@ async def fetch_xps(
     symbol: str,
     q: int,
 ) -> XpsSeries:
-    if market == "c":
-        monthly_series = await fetch_token_terminal_monthly_xps(symbol, q * 3)
-        return {column: values.iloc[2::3] for column, values in monthly_series.items()}
+    """Fetch trailing annual metrics for q quarters, including a starting value.
 
-    limit = q + 3
+    Preserve monthly updates for crypto and quarterly updates for stocks.
+    """
+    if market == "c":
+        periods = q * 3 + PRICE_COVERAGE_PADDING
+        return await fetch_token_terminal_monthly_xps(symbol, periods)
+
+    periods = q + PRICE_COVERAGE_PADDING
+    input_periods = periods + 3
     resolved_quarters = await fetch_resolved_income_statement_quarters(
-        market, symbol, limit
+        market, symbol, input_periods
     )
     return build_xps_series(resolved_quarters)
 
 
 async def fetch_growth_series(
-    market: Literal["c", "j", "t", "u"], symbol: str, q: int = 5
+    market: Literal["c", "j", "t", "u"], symbol: str
 ) -> XpsSeries:
+    """Fetch one year of trailing annual metrics, including the starting value."""
     if market == "c":
-        monthly_series = await fetch_token_terminal_monthly_xps(
-            symbol, q * 3, total_revenue=True
-        )
-        return {column: values.iloc[2::3] for column, values in monthly_series.items()}
+        return await fetch_token_terminal_monthly_xps(symbol, 13, total_revenue=True)
 
     quarters = await fetch_resolved_income_statement_quarters(
-        market, symbol, q + 3, field_groups=GROWTH_FIELD_GROUPS
+        market, symbol, 5 + 3, field_groups=GROWTH_FIELD_GROUPS
     )
     return build_xps_series(quarters)
 
@@ -1866,14 +1869,9 @@ async def fetch_growth_series(
 async def calc_px(
     market: Literal["c", "j", "t", "u"], symbol: str, q: int
 ) -> pd.DataFrame:
-    xps_task = (
-        fetch_token_terminal_monthly_xps(symbol, q * 3 + 1)
-        if market == "c"
-        else fetch_xps(market, symbol, q + EXTRA_Q)
-    )
     price, xps = await asyncio.gather(
         shared.get_price_series(market, symbol, 91 * q, False, adjust_dividends=False),
-        xps_task,
+        fetch_xps(market, symbol, q),
     )
     price = price.ffill()
     index = price.index

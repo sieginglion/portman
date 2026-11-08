@@ -116,18 +116,20 @@ class TestFinMindValuation:
             "2025-09-30": {"revenue": 100, "cik": "320193", "quarter": "Q3"}
         }
 
-    def test_quarterly_start_date_uses_market_timezone_and_buffers(self):
+    def test_quarterly_start_date_uses_market_timezone_and_padding(self):
         now = valuation.pd.Timestamp("2026-07-22 15:30:00", tz="UTC")
         with patch.object(valuation.pd.Timestamp, "now", return_value=now) as now_mock:
             assert (
-                valuation.quarterly_start_date("u", limit=4, quarter_buffer=1)
+                valuation.quarterly_start_date("u", periods=4, quarter_padding=1)
                 == "2025-04-22"
             )
             assert (
                 valuation.quarterly_start_date(
-                    "t", limit=4, quarter_buffer=valuation.QUARTER_LOOKBACK_BUFFER
+                    "t",
+                    periods=4,
+                    quarter_padding=valuation.START_DATE_PADDING,
                 )
-                == "2025-01-22"
+                == "2025-04-22"
             )
 
         now_mock.assert_has_calls(
@@ -138,7 +140,7 @@ class TestFinMindValuation:
         )
 
     @pytest.mark.parametrize(
-        ("market", "utc_now", "quarter_buffer", "expected"),
+        ("market", "utc_now", "quarter_padding", "expected"),
         [
             ("t", "2026-07-21T16:30:00Z", 2, "2025-01-22"),
             ("u", "2026-07-22T00:30:00Z", 1, "2025-04-21"),
@@ -147,7 +149,7 @@ class TestFinMindValuation:
         ],
     )
     def test_quarterly_start_date_preserves_market_date_at_utc_boundary(
-        self, market, utc_now, quarter_buffer, expected
+        self, market, utc_now, quarter_padding, expected
     ):
         now = valuation.pd.Timestamp(utc_now)
         with patch.object(
@@ -156,7 +158,7 @@ class TestFinMindValuation:
             side_effect=lambda *, tz: now.tz_convert(tz),
         ) as now_mock:
             result = valuation.quarterly_start_date(
-                market, limit=4, quarter_buffer=quarter_buffer
+                market, periods=4, quarter_padding=quarter_padding
             )
 
         assert result == expected
@@ -560,6 +562,7 @@ class TestFinMindValuation:
             for field, value in [("Revenue", revenue), ("EPS", eps)]
         ]
         balance_rows = [
+            {"date": "2024-12-31", "type": "OrdinaryShare", "value": 180},
             {"date": "2025-03-31", "type": "OrdinaryShare", "value": 200},
             {"date": "2025-09-30", "type": "OrdinaryShare", "value": 400},
             {"date": "2025-12-31", "type": "OrdinaryShare", "value": 400},
@@ -578,8 +581,8 @@ class TestFinMindValuation:
         ):
             frame = asyncio.run(valuation.fetch_xps("t", "2330", q=1))
 
-        assert frame["rps"].tolist() == [20.0]
-        assert frame["eps"].tolist() == [6.5]
+        assert frame["rps"].tolist() == [20.0, 20.0]
+        assert frame["eps"].tolist() == [5.4, 6.5]
         warning.assert_called_once()
         assert warning.call_args.args[1:] == (
             "2025-06-30",
@@ -587,7 +590,7 @@ class TestFinMindValuation:
             300.0,
         )
 
-    def test_fetch_repairs_oldest_selected_quarter_using_buffered_history(self):
+    def test_fetch_repairs_oldest_selected_quarter_with_larger_lookback(self):
         # Q1 2026 is delayed; Q1 2025 needs the preceding Q4 to repair its shares.
         dates = [
             "2024-12-31",
@@ -626,6 +629,7 @@ class TestFinMindValuation:
 
         now = valuation.pd.Timestamp("2026-05-01", tz="Asia/Taipei")
         with (
+            patch.object(valuation, "START_DATE_PADDING", 2),
             patch.object(valuation.pd.Timestamp, "now", return_value=now),
             patch.object(
                 valuation.shared,
@@ -634,7 +638,7 @@ class TestFinMindValuation:
             ),
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=4)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=4)
             )
 
         assert list(rows) == dates[1:]
@@ -713,13 +717,13 @@ class TestFinMindValuation:
             ) as finmind_fetch,
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=1)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=1)
             )
 
         start_date.assert_called_once_with(
             "t",
             1,
-            valuation.QUARTER_LOOKBACK_BUFFER,
+            valuation.START_DATE_PADDING,
         )
         finmind_fetch.assert_any_await(
             "TaiwanStockFinancialStatements", "2330", "2024-01-01"
@@ -758,7 +762,7 @@ class TestFinMindValuation:
             new=AsyncMock(side_effect=[financial_rows, balance_sheet_rows]),
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=2)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=2)
             )
 
         assert list(rows) == ["2025-09-30", "2025-12-31"]
@@ -792,7 +796,7 @@ class TestFinMindValuation:
             ),
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=1)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=1)
             )
 
         assert rows == {
@@ -819,7 +823,7 @@ class TestFinMindValuation:
             new=AsyncMock(side_effect=[financial_rows, balance_sheet_rows]),
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=1)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=1)
             )
 
         assert list(rows) == ["2025-06-30"]
@@ -840,7 +844,7 @@ class TestFinMindValuation:
             new=AsyncMock(side_effect=[financial_rows, balance_sheet_rows]),
         ):
             rows = asyncio.run(
-                valuation.fetch_finmind_taiwan_income_statements("2330", limit=1)
+                valuation.fetch_finmind_taiwan_income_statements("2330", periods=1)
             )
 
         assert list(rows) == ["2025-06-30"]

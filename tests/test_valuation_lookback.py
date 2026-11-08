@@ -8,11 +8,11 @@ from backend import valuation
 
 @pytest.mark.parametrize("market", ["t", "u"])
 @pytest.mark.parametrize(
-    ("buffer", "expected_start"),
-    [(2, "2025-01-22"), (3, "2024-10-22")],
+    ("padding", "taiwan_start", "us_start"),
+    [(1, "2025-04-22", "2025-01-22"), (2, "2025-01-22", "2024-10-22")],
 )
 async def test_shared_lookback_controls_request_dates_and_preserves_quarter_windows(
-    market, buffer, expected_start
+    market, padding, taiwan_start, us_start
 ):
     # June's quarter is not published yet. March is the newest available quarter.
     published_dates = [
@@ -24,6 +24,7 @@ async def test_shared_lookback_controls_request_dates_and_preserves_quarter_wind
         "2026-03-31",
     ]
     now = valuation.pd.Timestamp("2026-07-22T12:00:00Z")
+    expected_start = taiwan_start if market == "t" else us_start
 
     async def cached_response(url, params, *, headers):
         if url == valuation.FINMIND_API_URL:
@@ -48,11 +49,11 @@ async def test_shared_lookback_controls_request_dates_and_preserves_quarter_wind
                 ]
             else:
                 assert params["dataset"] == "TaiwanStockBalanceSheet"
-                # The oldest selected quarter needs its predecessor to fill shares.
+                # An interior share gap can be filled from the selected history.
                 rows = [
                     {"date": date, "type": "OrdinaryShare", "value": 100}
                     for date in dates
-                    if date != "2025-06-30"
+                    if date != "2025-09-30"
                 ]
             return json.dumps({"data": rows})
 
@@ -122,7 +123,7 @@ async def test_shared_lookback_controls_request_dates_and_preserves_quarter_wind
         if source.name in ("tiingo", "simfin")
     )
     with (
-        patch.object(valuation, "QUARTER_LOOKBACK_BUFFER", buffer),
+        patch.object(valuation, "START_DATE_PADDING", padding),
         patch.object(valuation, "ENABLED_US_INCOME_STATEMENT_SOURCES", sources),
         patch.object(valuation.shared, "ENABLE_SEC_REFERENCE", False),
         patch.object(valuation.shared, "ENABLE_XPS_DIAGNOSTICS", False),
@@ -139,7 +140,7 @@ async def test_shared_lookback_controls_request_dates_and_preserves_quarter_wind
         ) as resolve_quarters,
     ):
         result = await valuation.fetch_resolved_income_statement_quarters(
-            market, "TEST", limit=4
+            market, "TEST", periods=4
         )
 
     if market == "t":

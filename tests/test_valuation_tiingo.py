@@ -567,7 +567,7 @@ assert valuation.us_income_statement_source_order(include_sec=True) == (
             rows = asyncio.run(valuation.fetch_tiingo_income_statements("HOOD", 8))
 
         assert rows == {}
-        start_date.assert_called_once_with("u", 8, valuation.QUARTER_LOOKBACK_BUFFER - 1)
+        start_date.assert_called_once_with("u", 8, valuation.START_DATE_PADDING)
         cached_get.assert_awaited_once_with(
             valuation.TIINGO_FUNDAMENTALS_STATEMENTS_URL.format("HOOD"),
             {"asReported": "false", "startDate": "2024-01-01"},
@@ -576,14 +576,14 @@ assert valuation.us_income_statement_source_order(include_sec=True) == (
 
     @pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (2, 0, 1)])
     @pytest.mark.parametrize(
-        ("limit", "expected_dates"),
+        ("periods", "expected_dates"),
         [
             (2, ["2025-06-30", "2025-09-30"]),
             (3, ["2025-03-31", "2025-06-30", "2025-09-30"]),
             (4, ["2025-03-31", "2025-06-30", "2025-09-30"]),
         ],
     )
-    def test_tiingo_fetch_returns_latest_quarters(self, order, limit, expected_dates):
+    def test_tiingo_fetch_returns_latest_quarters(self, order, periods, expected_dates):
         statements = [
             {
                 "date": date,
@@ -608,7 +608,7 @@ assert valuation.us_income_statement_source_order(include_sec=True) == (
             "cached_get",
             new=AsyncMock(return_value=json.dumps(payload)),
         ):
-            rows = asyncio.run(valuation.fetch_tiingo_income_statements("HOOD", limit))
+            rows = asyncio.run(valuation.fetch_tiingo_income_statements("HOOD", periods))
 
         assert list(rows) == expected_dates
         expected_revenue = {

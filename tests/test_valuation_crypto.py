@@ -102,7 +102,10 @@ class TestTokenTerminalValuation:
             series = await valuation.fetch_growth_series("c", "UNI")
 
         revenue = series["revenue"]
-        assert len(revenue) == 5
+        assert len(revenue) == 13
+        assert revenue.index.equals(
+            valuation.pd.date_range("2025-03-01", periods=13, freq="MS")
+        )
         assert revenue.iloc[0] == sum(range(102, 114))
         assert revenue.iloc[-1] == sum(range(114, 126))
         assert revenue.index[[0, -1]].tolist() == [
@@ -112,7 +115,7 @@ class TestTokenTerminalValuation:
         if missing_supply:
             assert "eps" not in series
         else:
-            assert series["eps"].tolist() == [12.0] * 5
+            assert series["eps"].tolist() == [12.0] * 13
 
     def test_headers_do_not_require_a_cookie(self):
         with patch.dict(os.environ, {"TOKEN_TERMINAL_JWT": "jwt"}, clear=True):
@@ -250,23 +253,31 @@ class TestTokenTerminalValuation:
                 {str(column): values for column, values in inputs.items()}, 12
             )
 
-    def test_fetch_xps_returns_quarterly_crypto_samples(self):
+    @pytest.mark.parametrize(
+        ("price_padding", "start_padding", "first_date"),
+        [(1, 1, "2026-01-01"), (1, 2, "2026-01-01"), (2, 1, "2025-12-01")],
+    )
+    def test_fetch_xps_returns_monthly_crypto_values_with_starting_value(
+        self, price_padding, start_padding, first_date
+    ):
         now = valuation.pd.Timestamp("2026-04-15", tz="UTC")
         with (
+            patch.object(valuation, "PRICE_COVERAGE_PADDING", price_padding),
+            patch.object(valuation, "START_DATE_PADDING", start_padding),
             patch.object(
                 valuation,
                 "fetch_token_terminal_financial_statement",
-                new=AsyncMock(return_value=monthly_rows("2025-01-01", 15)),
+                new=AsyncMock(return_value=monthly_rows("2024-12-01", 16)),
             ),
             patch.object(valuation.pd.Timestamp, "now", return_value=now),
         ):
             frame = asyncio.run(valuation.fetch_xps("c", "UNI", q=1))
 
-        assert valuation.pd.DatetimeIndex(frame["rps"].index).strftime(
-            "%Y-%m-%d"
-        ).tolist() == ["2026-04-01"]
+        assert frame["rps"].index.equals(
+            valuation.pd.date_range(first_date, "2026-04-01", freq="MS")
+        )
 
-    def test_fetch_xps_returns_every_third_month_for_multiple_quarters(self):
+    def test_fetch_xps_preserves_monthly_updates_for_multiple_quarters(self):
         now = valuation.pd.Timestamp("2026-07-15", tz="UTC")
         with (
             patch.object(
@@ -281,13 +292,19 @@ class TestTokenTerminalValuation:
         assert valuation.pd.DatetimeIndex(frame["rps"].index).strftime(
             "%Y-%m-%d"
         ).tolist() == [
+            "2026-01-01",
+            "2026-02-01",
+            "2026-03-01",
             "2026-04-01",
+            "2026-05-01",
+            "2026-06-01",
             "2026-07-01",
         ]
 
-    def test_crypto_calc_px_allows_a_missing_metric(self):
+    def test_crypto_calc_px_preserves_monthly_updates_with_a_missing_metric(self):
         xps = valuation.pd.DataFrame(
-            {"eps": [1.0]}, index=valuation.pd.to_datetime(["2026-01-01"])
+            {"eps": [1.0, 2.0, 4.0, 8.0]},
+            index=valuation.pd.date_range("2026-01-01", periods=4, freq="MS"),
         )
         now = valuation.pd.Timestamp("2026-01-02", tz="UTC")
         with (
@@ -295,7 +312,8 @@ class TestTokenTerminalValuation:
                 valuation.shared,
                 "get_price_series",
                 return_value=valuation.pd.Series(
-                    [2.0], index=valuation.pd.to_datetime(["2026-01-02"])
+                    [2.0, 4.0, 8.0, 16.0],
+                    index=xps.index + valuation.pd.Timedelta(days=1),
                 ),
             ),
             patch.object(
@@ -307,6 +325,7 @@ class TestTokenTerminalValuation:
         ):
             result = asyncio.run(valuation.calc_px("c", "UNI", q=1))
 
-        assert valuation.pd.isna(result["ps"].iloc[0])
-        assert result["pe"].tolist() == [2.0]
+        assert result["ps"].isna().all()
+        assert result["pe"].tolist() == [2.0] * 4
+        assert result.attrs["pe_dates"].equals(xps.index)
         fetch_monthly_xps.assert_awaited_once_with("UNI", 4)

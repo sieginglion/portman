@@ -239,15 +239,23 @@ class TestGrowthRoute:
             )
         assert response.json() == [0.25, None]
 
-    def test_other_crypto_uses_total_revenue_and_per_token_earnings(self):
-        series = {"revenue": pd.Series([2, 3, 4, 5, 6]), "eps": pd.Series([1] * 5)}
+    @pytest.mark.parametrize(
+        ("periods", "expected"), [(12, [None, None]), (13, [2.0, 0.0])]
+    )
+    def test_other_crypto_uses_total_revenue_and_per_token_earnings(
+        self, periods, expected
+    ):
+        series = {
+            "revenue": pd.Series([2, *([3] * (periods - 2)), 6]),
+            "eps": pd.Series([1] * periods),
+        }
         with patch.object(
             valuation, "fetch_growth_series", return_value=series
         ) as fetch_growth_series:
             response = TestClient(main.app).get(
                 "/growths", params={"market": "c", "symbol": "UNI"}
             )
-        assert response.json() == [2.0, 0.0]
+        assert response.json() == expected
         fetch_growth_series.assert_awaited_once_with("c", "UNI")
 
     def test_provider_errors_are_not_suppressed(self):

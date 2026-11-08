@@ -405,7 +405,7 @@ class TestSecValuation:
         ):
             asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "SPCX", source_rows, limit=4
+                    "SPCX", source_rows, periods=4
                 )
             )
 
@@ -467,7 +467,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -508,7 +508,7 @@ class TestSecValuation:
         ):
             asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -538,7 +538,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -580,7 +580,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -625,7 +625,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -667,7 +667,7 @@ class TestSecValuation:
                 valuation.resolve_us_income_statement_quarters(
                     "AAPL",
                     {"fmp": rows, "finnhub": peer_rows},
-                    limit=1,
+                    periods=1,
                 )
             )
 
@@ -724,7 +724,7 @@ class TestSecValuation:
             patch.object(valuation, "_xps_diagnostics", diagnostics),
             patch.object(valuation, "fetch_us_income_statement_sources", fetch_sources),
         ):
-            frame = asyncio.run(valuation.fetch_xps("u", "PGR", q=2))
+            frame = asyncio.run(valuation.fetch_xps("u", "PGR", q=1))
 
         fetch_sources.assert_awaited_once_with("PGR", 6)
         rps_dropped = not missing_fields or bool(
@@ -784,7 +784,7 @@ class TestSecValuation:
                 ValueError, match="neither a complete RPS nor EPS series is available"
             ),
         ):
-            asyncio.run(valuation.fetch_xps("u", "AAPL", q=2))
+            asyncio.run(valuation.fetch_xps("u", "AAPL", q=1))
 
     @pytest.mark.parametrize(
         ("missing_field", "expected_column"),
@@ -805,7 +805,7 @@ class TestSecValuation:
                 "weightedAverageShsOutDil": 10,
                 "epsDiluted": 1,
             }
-            for date in pd.date_range("2025-03-31", periods=4, freq="QE")
+            for date in pd.date_range("2024-12-31", periods=5, freq="QE")
         }
         peer_rows: valuation.SourceIncomeStatementRows = {
             date: dict(row) for date, row in rows.items()
@@ -824,10 +824,11 @@ class TestSecValuation:
         assert list(frame) == [expected_column]
         assert pd.DatetimeIndex(frame[expected_column].index).strftime(
             "%Y-%m-%d"
-        ).tolist() == ["2026-01-01"]
-        assert frame[expected_column].tolist() == [
-            4 if expected_column == "eps" else 40
-        ]
+        ).tolist() == ["2025-10-01", "2026-01-01"]
+        assert (
+            frame[expected_column].tolist()
+            == [4 if expected_column == "eps" else 40] * 2
+        )
 
     def test_resolve_us_income_statement_quarters_records_selected_quarters_only(
         self,
@@ -858,7 +859,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
@@ -1036,7 +1037,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", {"fmp": rows, "finnhub": peer_rows}, limit=2
+                    "AAPL", {"fmp": rows, "finnhub": peer_rows}, periods=2
                 )
             )
 
@@ -1093,7 +1094,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=2
+                    "AAPL", source_rows, periods=2
                 )
             )
 
@@ -1152,7 +1153,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "MSFT", source_rows, limit=2
+                    "MSFT", source_rows, periods=2
                 )
             )
 
@@ -1202,7 +1203,7 @@ class TestSecValuation:
         ):
             resolved = asyncio.run(
                 valuation.resolve_us_income_statement_quarters(
-                    "AAPL", source_rows, limit=1
+                    "AAPL", source_rows, periods=1
                 )
             )
 
