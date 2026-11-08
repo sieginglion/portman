@@ -257,6 +257,9 @@ SEC_ALLOWED_FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A"}
 SEC_METADATA_SOURCES = ("fmp", "massive")
 # Revenue concepts differ by filer. Prefer the contract-revenue fact and use the
 # generic revenues fact only when the preferred concept is unavailable.
+# TODO: Use companyfacts to discover alternative tags when companyconcept lacks
+# a field; retain targeted companyconcept requests for routine fetching because
+# companyfacts includes all available standard concepts and their full histories.
 SEC_FIELD_SPECS = {
     "revenue": (
         SecFieldSpec(
@@ -1114,13 +1117,12 @@ async def fetch_finnhub_income_statements(symbol: str, limit: int) -> dict[str, 
     }
     text = await shared.cached_get("https://finnhub.io/api/v1/stock/financials", params)
 
-    field_map = xps_field_map("dilutedAverageSharesOutstanding", "dilutedEPS")
-    normalized_rows = {}
-    for row in sorted(
+    rows = sorted(
         json.loads(text)["financials"] or [],
         key=lambda row: row["period"],
         reverse=True,
-    )[:limit]:
+    )[:limit]
+    for row in rows:
         if any(
             has_source_field_value(value := to_source_number(row.get(field)))
             and value != 0
@@ -1130,15 +1132,16 @@ async def fetch_finnhub_income_statements(symbol: str, limit: int) -> dict[str, 
             row["revenue"] = bank_gross_revenue(
                 row.get("bankInterestIncome"), row.get("bankNonInterestIncome")
             )
-        date = parse_timestamp(row.get("period"))
-        if date is None:
-            continue
-        normalized_row = normalize_source_row(
-            row, field_map, base_field_scale=FINNHUB_MILLION_SCALE
-        )
-        if row.get("is_bank") is not None:
-            normalized_row["is_bank"] = row["is_bank"]
-        normalized_rows[date_str(date)] = normalized_row
+    normalized_rows = normalize_income_statement_rows(
+        rows,
+        field_map=xps_field_map("dilutedAverageSharesOutstanding", "dilutedEPS"),
+        date_field="period",
+        metadata_fields={"is_bank": "is_bank"},
+        base_field_scale=FINNHUB_MILLION_SCALE,
+    )
+    for row in normalized_rows.values():
+        if row["is_bank"] is None:
+            del row["is_bank"]
     return normalized_rows
 
 
