@@ -671,19 +671,11 @@ def pivot_finmind_taiwan_rows(rows: list[dict]) -> pd.DataFrame:
 def fill_finmind_missing_ordinary_shares(shares: pd.Series) -> pd.Series:
     """Interpolate isolated interior share gaps; leave other gaps missing."""
     shares = shares.where(np.isfinite(shares) & (shares > 0))
-    missing = shares.isna()
-    if not missing.any():
-        return shares
-
-    if shares.dropna().empty:
-        return shares
-
-    isolated_gaps = missing & shares.shift().notna() & shares.shift(-1).notna()
-    patched_shares = shares.interpolate(limit_area="inside").where(
-        ~missing | isolated_gaps
-    )
-    filled = missing & patched_shares.notna()
-    for missing_index in np.flatnonzero(filled.to_numpy()):
+    previous = shares.shift()
+    following = shares.shift(-1)
+    isolated_gaps = shares.isna() & previous.notna() & following.notna()
+    patched_shares = shares.where(~isolated_gaps, (previous + following) / 2)
+    for missing_index in np.flatnonzero(isolated_gaps.to_numpy()):
         logger.warning(
             "!!! PATCHING FINMIND OrdinaryShare gap: date={} method={} patched_value={} !!!",
             shares.index[missing_index],
