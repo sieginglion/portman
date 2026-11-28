@@ -177,10 +177,17 @@ def break_limit(prices: Array[f8]):
     return prices
 
 
+class UnavailableHistoryError(ValueError):
+    """The requested financial history is incomplete or too short."""
+
+
 @nb.njit
 def post_process(prices: Array[f8], n: int, limited: bool = False):
     prices = np.trim_zeros(prices, "f")
-    assert len(prices) >= n
+    if len(prices) < n:
+        raise UnavailableHistoryError(
+            f"need {n} days of price history, found {len(prices)}"
+        )
     for i in range(1, len(prices)):
         if not prices[i]:
             prices[i] = prices[i - 1]

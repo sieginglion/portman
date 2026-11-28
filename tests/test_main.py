@@ -492,6 +492,90 @@ class TestScoresRoute:
         assert all(parameter["required"] for parameter in parameters)
 
 
+class TestMultiplesRoute:
+    def test_returns_raw_multiples_in_date_order(self):
+        dates = pd.date_range("2026-01-01", periods=4)
+        prices = pd.Series([20.0, 22.0, 24.0, 26.0], index=dates)
+        xps = {
+            "rps": pd.Series([10.0, 20.0], index=dates[::2]),
+            "eps": pd.Series([2.0, -2.0, 0.0, 4.0], index=dates),
+        }
+        with (
+            patch.object(valuation.shared, "get_price_series", return_value=prices),
+            patch.object(valuation, "fetch_xps", return_value=xps) as fetch_xps,
+        ):
+            response = TestClient(main.app).get(
+                "/multiples", params={"market": "u", "symbol": "A", "q": 4}
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "ps": [2.0, 2.2, 1.2, 1.3],
+            "pe": [10.0, None, None, 6.5],
+        }
+        fetch_xps.assert_awaited_once_with("u", "A", 4)
+
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            ({"ps": [None, 2], "pe": [2, 1]}, {"ps": [None, 2.0], "pe": [2.0, 1.0]}),
+            (
+                {"ps": [1, 2, 3], "pe": [4, None, 6]},
+                {"ps": [1.0, 2.0, 3.0], "pe": [4.0, None, 6.0]},
+            ),
+            (
+                {"ps": [1, float("inf"), float("-inf")], "pe": [None, None, None]},
+                {"ps": [1.0, None, None], "pe": [None, None, None]},
+            ),
+            ({"ps": [], "pe": []}, {"ps": [], "pe": []}),
+        ],
+    )
+    def test_preserves_positions_of_unavailable_values(self, values, expected):
+        history = pd.DataFrame(values, dtype="Float64")
+        with patch.object(valuation, "calc_px", return_value=history):
+            response = TestClient(main.app).get(
+                "/multiples", params={"market": "u", "symbol": "A", "q": 4}
+            )
+
+        assert response.status_code == 200
+        assert response.json() == expected
+
+    def test_unexpected_history_errors_propagate(self):
+        with (
+            patch.object(
+                valuation, "calc_px", side_effect=ValueError("invalid prices")
+            ),
+            pytest.raises(ValueError, match="invalid prices"),
+        ):
+            TestClient(main.app).get(
+                "/multiples", params={"market": "u", "symbol": "A", "q": 4}
+            )
+
+    def test_bitcoin_returns_the_raw_proxy_in_the_ps_slot(self):
+        series = pd.Series([1.35, None, 0.92, float("inf")])
+        with patch.object(
+            main, "get_btc_valuation_proxy", return_value=series
+        ) as proxy:
+            response = TestClient(main.app).get(
+                "/multiples", params={"market": "c", "symbol": "BTC", "q": 16}
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {"ps": [1.35, None, 0.92, None], "pe": []}
+        proxy.assert_awaited_once_with(16)
+
+    @pytest.mark.parametrize("q", [0, -1])
+    def test_rejects_nonpositive_lookbacks(self, q):
+        with patch.object(valuation, "calc_px") as calc_px:
+            response = TestClient(main.app).get(
+                "/multiples", params={"market": "u", "symbol": "A", "q": q}
+            )
+
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "q"]
+        calc_px.assert_not_awaited()
+
+
 class TestDiagnosticsRoute:
     def test_diagnostics_returns_the_payload(self):
         payload = {

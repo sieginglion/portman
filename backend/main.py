@@ -4,7 +4,7 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import unquote
 
 import fastapi
@@ -189,6 +189,32 @@ async def get_scores(
     )
 
 
+def serialize_valuation_values(series: pd.Series) -> list[float | None]:
+    values = series.to_numpy(dtype=float, na_value=np.nan)
+    return [float(value) if np.isfinite(value) else None for value in values]
+
+
+@app.get("/multiples")
+async def get_multiples(
+    market: Literal["c", "j", "t", "u"],
+    symbol: str,
+    q: Annotated[int, fastapi.Query(gt=0)],
+) -> dict[str, list[float | None]]:
+    """Return raw daily valuation multiples with nulls for unavailable values."""
+    try:
+        if is_btc(market, symbol):
+            proxy = await get_btc_valuation_proxy(q)
+            return {"ps": serialize_valuation_values(proxy), "pe": []}
+        history = await valuation.calc_px(market, symbol, q)
+    except shared.UnavailableHistoryError:
+        return {"ps": [], "pe": []}
+
+    return {
+        "ps": serialize_valuation_values(history["ps"]),
+        "pe": serialize_valuation_values(history["pe"]),
+    }
+
+
 @app.get("/diagnostics")
 async def get_diagnostics():
     return valuation.get_xps_diagnostics()
@@ -203,7 +229,7 @@ async def get_growths(
 
     try:
         series = await valuation.fetch_growth_series(market, symbol)
-    except valuation.UnavailableHistoryError:
+    except shared.UnavailableHistoryError:
         return None, None
     periods = 13 if market == "c" else 5
     return calc_growth(series.get("revenue"), periods=periods), calc_growth(

@@ -8,8 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from diskcache import Cache
+from fastapi.testclient import TestClient
 
-from backend import crypto, shared, stock, valuation
+from backend import crypto, main, shared, stock, valuation
 
 
 @pytest.mark.parametrize("market", ["u", "j", "t", "c"])
@@ -118,3 +119,38 @@ def test_provider_dates_survive_midnight_cache_and_valuation(market, tmp_path):
     assert first.loc["2026-10-01", "ps"] == pytest.approx(137.76 / 12)
     assert first.loc["2026-09-29", "pe"] == pytest.approx(129.94 / 2)
     assert first.loc["2026-10-01", "pe"] == pytest.approx(137.76 / 1.5)
+
+
+@pytest.mark.parametrize(
+    ("market", "symbol"), [("u", "TEST"), ("c", "ETH"), ("c", "BTC")]
+)
+def test_multiples_returns_empty_arrays_for_short_provider_history(
+    market, symbol, tmp_path
+):
+    now = arrow.get("2026-10-01T12:00:00Z")
+
+    def respond(request):
+        if request.url.path.endswith("/klines"):
+            return httpx.Response(
+                200, json=[[now.floor("day").int_timestamp * 1000, 0, 0, 0, "100"]]
+            )
+        return httpx.Response(
+            200, json={"historical": [{"date": "2026-10-01", "close": 100.0}]}
+        )
+
+    client = partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))
+    xps = {"rps": pd.Series([10.0], index=pd.to_datetime(["2026-07-01"]))}
+    with (
+        Cache(tmp_path / "prices") as cache,
+        patch.object(shared, "cache", cache),
+        patch.object(stock, "AsyncClient", client),
+        patch.object(crypto, "AsyncClient", client),
+        patch.object(arrow, "now", return_value=now),
+        patch.object(valuation, "fetch_xps", return_value=xps),
+    ):
+        response = TestClient(main.app, raise_server_exceptions=False).get(
+            "/multiples", params={"market": market, "symbol": symbol, "q": 1}
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"ps": [], "pe": []}

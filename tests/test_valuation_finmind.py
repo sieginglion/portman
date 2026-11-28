@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
-from backend import valuation
+from backend import shared, valuation
 
 
 class TestFinMindValuation:
@@ -388,62 +388,57 @@ class TestFinMindValuation:
         assert valuation.pd.isna(px["pe"].iloc[0])
         assert px["pe"].iloc[1:].tolist() == [10.5, 11.0, 11.5]
 
-    def test_calc_px_rejects_both_metrics_with_insufficient_initial_coverage(self):
-        prices = [20.0, 21.0]
-        xps = valuation.pd.DataFrame(
-            {"rps": [None, 10.0], "eps": [None, 2.0]},
-            index=valuation.pd.to_datetime(["2026-01-01", "2026-01-02"]),
-        )
+    @pytest.mark.parametrize(
+        "xps_values",
+        [
+            pytest.param({}, id="absent"),
+            pytest.param(
+                {"rps": [None, 10.0], "eps": [None, 2.0]}, id="available-later"
+            ),
+        ],
+    )
+    def test_calc_px_rejects_both_metrics_with_insufficient_initial_coverage(
+        self, xps_values
+    ):
+        dates = valuation.pd.date_range("2026-01-01", periods=2)
+        prices = valuation.pd.Series([20.0, 21.0], index=dates)
+        xps = {
+            metric: valuation.pd.Series(values, index=dates)
+            for metric, values in xps_values.items()
+        }
 
         with (
-            patch.object(
-                valuation.shared,
-                "get_price_series",
-                return_value=valuation.pd.Series(
-                    prices,
-                    index=valuation.pd.date_range("2026-01-01", periods=len(prices)),
-                ),
+            patch.object(valuation.shared, "get_price_series", return_value=prices),
+            patch.object(valuation, "fetch_xps", return_value=xps),
+            pytest.raises(
+                shared.UnavailableHistoryError,
+                match="initial RPS and EPS values are missing",
             ),
-            patch.object(
-                valuation,
-                "fetch_xps",
-                return_value={str(column): values for column, values in xps.items()},
-            ),
-            patch.object(
-                valuation.pd.Timestamp,
-                "now",
-                return_value=valuation.pd.Timestamp("2026-01-02", tz="UTC"),
-            ),
-            pytest.raises(ValueError, match="initial RPS and EPS values are missing"),
         ):
             asyncio.run(valuation.calc_px("u", "A", 1))
 
-    def test_calc_px_rejects_missing_initial_price(self):
-        xps = valuation.pd.DataFrame(
-            {"rps": [10.0], "eps": [2.0]},
-            index=valuation.pd.to_datetime(["2026-01-01"]),
+    @pytest.mark.parametrize(
+        "price_values",
+        [pytest.param([], id="empty"), pytest.param([None, 21.0], id="missing-first")],
+    )
+    def test_calc_px_rejects_missing_initial_price(self, price_values):
+        prices = valuation.pd.Series(
+            price_values,
+            index=valuation.pd.date_range("2026-01-01", periods=len(price_values)),
+            dtype=float,
         )
+        dates = valuation.pd.to_datetime(["2026-01-01"])
+        xps = {
+            "rps": valuation.pd.Series([10.0], index=dates),
+            "eps": valuation.pd.Series([2.0], index=dates),
+        }
 
         with (
-            patch.object(
-                valuation.shared,
-                "get_price_series",
-                return_value=valuation.pd.Series(
-                    [None, 21.0],
-                    index=valuation.pd.date_range("2026-01-01", periods=2),
-                ),
+            patch.object(valuation.shared, "get_price_series", return_value=prices),
+            patch.object(valuation, "fetch_xps", return_value=xps),
+            pytest.raises(
+                shared.UnavailableHistoryError, match="initial price is missing"
             ),
-            patch.object(
-                valuation,
-                "fetch_xps",
-                return_value={str(column): values for column, values in xps.items()},
-            ),
-            patch.object(
-                valuation.pd.Timestamp,
-                "now",
-                return_value=valuation.pd.Timestamp("2026-01-02", tz="UTC"),
-            ),
-            pytest.raises(ValueError, match="initial price is missing"),
         ):
             asyncio.run(valuation.calc_px("u", "A", 1))
 

@@ -24,6 +24,7 @@ from .shared import (
     TIINGO_API_KEY,
     add_suffix,
 )
+from .shared import UnavailableHistoryError as UnavailableHistoryError
 
 # Extra history to cover the first price date: months for crypto, quarters for stocks.
 PRICE_COVERAGE_PADDING = 1
@@ -49,10 +50,6 @@ type XpsValue = int | float | None
 type SourceFieldValues = dict[str, XpsValue]
 type SecQ4ValueKind = Literal["flow", "average"]
 type SecFiscalQuarter = Literal["Q1", "Q2", "Q3", "Q4"]
-
-
-class UnavailableHistoryError(ValueError):
-    """The requested financial history is incomplete or too short."""
 
 
 @dataclass(frozen=True)
@@ -795,7 +792,7 @@ def select_latest_required_quarters[T](
     selected = dict(sorted(quarters.items())[-periods:])
     if len(selected) != periods:
         subject = f" for {symbol}" if symbol is not None else ""
-        raise UnavailableHistoryError(
+        raise shared.UnavailableHistoryError(
             f"need {periods} {quarter_label}, found {len(selected)}{subject}; "
             f"available={sorted(quarters)}"
         )
@@ -1821,7 +1818,7 @@ def complete_and_roll_xps(xps: XpsSeries, window: int) -> XpsSeries:
         if not values.empty and values.notna().all()
     }
     if not complete:
-        raise UnavailableHistoryError(
+        raise shared.UnavailableHistoryError(
             "neither a complete RPS nor EPS series is available"
         )
     return complete
@@ -1875,8 +1872,8 @@ async def calc_px(
     )
     price = price.ffill()
     index = price.index
-    if pd.isna(price.iloc[0]):
-        raise ValueError("initial price is missing")
+    if price.empty or pd.isna(price.iloc[0]):
+        raise shared.UnavailableHistoryError("initial price is missing")
     result = pd.DataFrame(index=index)
     initial_values = []
     for column, ratio in (("rps", "ps"), ("eps", "pe")):
@@ -1893,5 +1890,5 @@ async def calc_px(
         result[ratio] = price / denominator
         result.attrs[f"{ratio}_dates"] = pd.DatetimeIndex(values.index)
     if all(pd.isna(value) for value in initial_values):
-        raise ValueError("initial RPS and EPS values are missing")
+        raise shared.UnavailableHistoryError("initial RPS and EPS values are missing")
     return result
