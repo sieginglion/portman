@@ -30,14 +30,6 @@ class TestDownsideScore:
         with pytest.raises(ValueError, match=r"^$"):
             main.calc_downside_score(pd.Series(values, dtype=float))
 
-    async def test_bitcoin_scores_use_the_valuation_proxy(self):
-        series = pd.Series([1, 2, 4, 8, 16, 3])
-        with patch.object(main, "get_btc_valuation_proxy", return_value=series) as proxy:
-            score = await main.calc_btc_score(16)
-
-        assert score == 0.5
-        proxy.assert_awaited_once_with(16)
-
 
 class TestGrowthRoute:
     @pytest.mark.parametrize("market", ["c", "j", "t", "u"])
@@ -275,12 +267,25 @@ class TestGrowthRoute:
 
 class TestBtcValuationProxy:
     async def test_uses_a_fixed_sixteen_quarter_moving_average(self):
-        with patch.object(
-            main, "get_btc_price_to_sma_series", return_value=pd.Series()
-        ) as get_btc_price_to_sma_series:
-            await main.get_btc_valuation_proxy(4)
+        periods = 91 * 4
+        prices = np.tile([100.0, 200.0], periods // 2)
+        sma = np.tile([50.0, 80.0], periods // 2)
+        today = pd.Timestamp("2026-01-15", tz="UTC")
+        with (
+            patch.object(pd.Timestamp, "now", return_value=today) as now,
+            patch.object(
+                main, "get_btc_prices_and_sma", return_value=(prices, sma)
+            ) as get_btc_prices_and_sma,
+        ):
+            proxy = await main.get_btc_valuation_proxy(4)
 
-        get_btc_price_to_sma_series.assert_awaited_once_with(91 * 4, 91 * 16)
+        get_btc_prices_and_sma.assert_awaited_once_with(periods, 91 * 16)
+        now.assert_called_once_with("UTC")
+        expected = pd.Series(
+            np.tile([2.0, 2.5], periods // 2),
+            index=pd.date_range(end="2026-01-15", periods=periods, freq="D"),
+        )
+        pd.testing.assert_series_equal(proxy, expected)
 
 
 class TestXpsDateLine:
@@ -477,8 +482,11 @@ class TestScoresRoute:
         assert response.status_code == 200
         assert response.json() == expected
 
-    def test_bitcoin_scores_forward_the_requested_quarters(self):
-        with patch.object(main, "calc_btc_score", return_value=0.5) as calc_btc_score:
+    def test_bitcoin_scores_use_the_valuation_proxy(self):
+        series = pd.Series([1, 2, 4, 8, 16, 3])
+        with patch.object(
+            main, "get_btc_valuation_proxy", return_value=series
+        ) as get_btc_valuation_proxy:
             response = TestClient(main.app).get(
                 "/scores",
                 params={"market": "c", "symbol": "BTC", "q": 16},
@@ -486,7 +494,7 @@ class TestScoresRoute:
 
         assert response.status_code == 200
         assert response.json() == [0.5, None]
-        calc_btc_score.assert_awaited_once_with(16)
+        get_btc_valuation_proxy.assert_awaited_once_with(16)
 
     def test_scores_schema_only_requires_market_symbol_and_quarters(self):
         response = TestClient(main.app).get("/openapi.json")

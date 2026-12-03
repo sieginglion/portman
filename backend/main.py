@@ -179,7 +179,8 @@ async def get_scores(
     q: int,
 ):
     if is_btc(market, symbol):
-        return await calc_btc_score(q), None
+        proxy = await get_btc_valuation_proxy(q)
+        return calc_downside_score(proxy), None
 
     df = await valuation.calc_px(market, symbol, q)
     ps, pe = df["ps"], df["pe"]
@@ -259,20 +260,6 @@ async def get_btc_prices_and_sma(n: int, window: int):
     return prices[-n:], sma
 
 
-async def get_btc_price_sma_frame(periods: int, window: int) -> pd.DataFrame:
-    prices, sma = await get_btc_prices_and_sma(periods, window)
-    index = pd.date_range(
-        end=pd.Timestamp.now(shared.MARKET_TO_TIMEZONE["c"]).date(),
-        periods=periods,
-    )
-    return pd.DataFrame({"price": prices, "sma": sma}, index=index)
-
-
-async def get_btc_price_to_sma_series(periods: int, window: int) -> pd.Series:
-    df = await get_btc_price_sma_frame(periods, window)
-    return df["price"] / df["sma"]
-
-
 async def calc_btc_growth():
     _, sma = await get_btc_prices_and_sma(BTC_GROWTH_DAYS, BTC_GROWTH_SMA_WINDOW_DAYS)
     return sma[-1] / sma[0] - 1
@@ -281,11 +268,12 @@ async def calc_btc_growth():
 async def get_btc_valuation_proxy(q: int) -> pd.Series:
     periods = BTC_QUARTER_DAYS * q
     window = BTC_QUARTER_DAYS * 16
-    return await get_btc_price_to_sma_series(periods, window)
-
-
-async def calc_btc_score(q: int) -> float:
-    return calc_downside_score(await get_btc_valuation_proxy(q))
+    prices, sma = await get_btc_prices_and_sma(periods, window)
+    index = pd.date_range(
+        end=pd.Timestamp.now(shared.MARKET_TO_TIMEZONE["c"]).date(),
+        periods=periods,
+    )
+    return pd.Series(prices / sma, index=index)
 
 
 @app.get("/px")
