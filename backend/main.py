@@ -231,14 +231,14 @@ async def get_growths(
         series = await valuation.fetch_growth_series(market, symbol)
     except shared.UnavailableHistoryError:
         return None, None
-    periods = 13 if market == "c" else 5
+    periods = valuation.growth_observation_count(market)
     return calc_growth(series.get("revenue"), periods=periods), calc_growth(
         series.get("eps"), periods=periods, positive_baseline=True
     )
 
 
 def calc_growth(
-    series: pd.Series | None, *, periods: int = 5, positive_baseline: bool = False
+    series: pd.Series | None, *, periods: int, positive_baseline: bool = False
 ) -> float | None:
     if series is None or len(series) < periods:
         return None
@@ -274,9 +274,8 @@ async def get_btc_price_to_sma_series(periods: int, window: int) -> pd.Series:
 
 
 async def calc_btc_growth():
-    df = await get_btc_price_sma_frame(BTC_GROWTH_DAYS, BTC_GROWTH_SMA_WINDOW_DAYS)
-    sma = df["sma"]
-    return sma.iloc[-1] / sma.iloc[0] - 1
+    _, sma = await get_btc_prices_and_sma(BTC_GROWTH_DAYS, BTC_GROWTH_SMA_WINDOW_DAYS)
+    return sma[-1] / sma[0] - 1
 
 
 async def get_btc_valuation_proxy(q: int) -> pd.Series:

@@ -1850,15 +1850,23 @@ async def fetch_xps(
     return build_xps_series(resolved_quarters)
 
 
+def growth_observation_count(market: Literal["c", "j", "t", "u"]) -> int:
+    """Count trailing annual observations across one year, including both endpoints."""
+    return 13 if market == "c" else 5
+
+
 async def fetch_growth_series(
     market: Literal["c", "j", "t", "u"], symbol: str
 ) -> XpsSeries:
     """Fetch one year of trailing annual metrics, including the starting value."""
+    periods = growth_observation_count(market)
     if market == "c":
-        return await fetch_token_terminal_monthly_xps(symbol, 13, total_revenue=True)
+        return await fetch_token_terminal_monthly_xps(
+            symbol, periods, total_revenue=True
+        )
 
     quarters = await fetch_resolved_income_statement_quarters(
-        market, symbol, 5 + 3, field_groups=GROWTH_FIELD_GROUPS
+        market, symbol, periods + 3, field_groups=GROWTH_FIELD_GROUPS
     )
     return build_xps_series(quarters)
 

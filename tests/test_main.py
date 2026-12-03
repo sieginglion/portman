@@ -2,11 +2,12 @@ import asyncio
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import main, valuation
+from backend import main, shared, valuation
 
 
 class TestDownsideScore:
@@ -233,10 +234,14 @@ class TestGrowthRoute:
                 assert actual == pytest.approx(value)
 
     def test_btc_keeps_sma_growth_proxy(self):
-        with patch.object(main, "calc_btc_growth", return_value=0.25):
+        prices = np.repeat([1.0, 2.0], [1456, 364])
+        with patch.object(shared, "get_prices", return_value=prices) as get_prices:
             response = TestClient(main.app).get(
                 "/growths", params={"market": "c", "symbol": "BTC"}
             )
+
+        get_prices.assert_awaited_once_with("c", "BTC", 1820, False)
+        assert response.status_code == 200
         assert response.json() == [0.25, None]
 
     @pytest.mark.parametrize(
