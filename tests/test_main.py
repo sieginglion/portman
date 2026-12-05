@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from backend import main, shared, valuation
 
 
-class TestDownsideScore:
+class TestFractionAboveLatest:
     @pytest.mark.parametrize(
         ("values", "expected"),
         [
@@ -23,12 +23,12 @@ class TestDownsideScore:
         ],
     )
     def test_inverted_empirical_percentile(self, values, expected):
-        assert main.calc_downside_score(pd.Series(values)) == expected
+        assert main.calc_fraction_above_latest(pd.Series(values)) == expected
 
     @pytest.mark.parametrize("values", [[], [1, None, 2], [0, 1], [-1, 1]])
     def test_rejects_invalid_history(self, values):
         with pytest.raises(ValueError, match=r"^$"):
-            main.calc_downside_score(pd.Series(values, dtype=float))
+            main.calc_fraction_above_latest(pd.Series(values, dtype=float))
 
 
 class TestGrowthRoute:

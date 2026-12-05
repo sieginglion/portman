@@ -164,7 +164,7 @@ def figure_to_png_response(fig, plt) -> fastapi.Response:
         plt.close(fig)
 
 
-def calc_downside_score(s: pd.Series) -> float:
+def calc_fraction_above_latest(s: pd.Series) -> float:
     """Return the fraction of historical values above the latest valuation."""
     if s.empty or s.isna().any() or (s <= 0).any():
         raise ValueError
@@ -180,13 +180,13 @@ async def get_scores(
 ):
     if is_btc(market, symbol):
         proxy = await get_btc_valuation_proxy(q)
-        return calc_downside_score(proxy), None
+        return calc_fraction_above_latest(proxy), None
 
     df = await valuation.calc_px(market, symbol, q)
     ps, pe = df["ps"], df["pe"]
     return (
-        None if pd.isna(ps.iloc[0]) else calc_downside_score(ps),
-        None if pe.isna().any() else calc_downside_score(pe),
+        None if pd.isna(ps.iloc[0]) else calc_fraction_above_latest(ps),
+        None if pe.isna().any() else calc_fraction_above_latest(pe),
     )
 
 
