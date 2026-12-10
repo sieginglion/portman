@@ -26,6 +26,9 @@ from .shared import (
 )
 from .shared import UnavailableHistoryError as UnavailableHistoryError
 
+MONTHS_PER_YEAR = 12
+QUARTERS_PER_YEAR = 4
+
 # Extra history to cover the first price date: months for crypto, quarters for stocks.
 PRICE_COVERAGE_PADDING = 1
 # Extra quarters in provider request start dates to allow for reporting delay.
@@ -637,14 +640,14 @@ def build_token_terminal_xps_frame(
 async def fetch_token_terminal_monthly_xps(
     symbol: str, periods: int, *, total_revenue: bool = False
 ) -> XpsSeries:
-    input_periods = periods + 11
+    input_periods = periods + (MONTHS_PER_YEAR - 1)
     inputs = build_token_terminal_xps_frame(
         await fetch_token_terminal_financial_statement(symbol),
         input_periods,
         total_revenue=total_revenue,
     )
     return complete_and_roll_xps(
-        {str(column): values for column, values in inputs.items()}, 12
+        {str(column): values for column, values in inputs.items()}, MONTHS_PER_YEAR
     )
 
 
@@ -1791,15 +1794,12 @@ def build_quarterly_xps_inputs(
     resolved_quarters: ResolvedXpsQuarters,
 ) -> XpsSeries:
     """Derive dated quarterly metric inputs without validating completeness."""
+    fields_by_metric = GROWTH_FIELD_GROUPS | XPS_FIELD_GROUPS
     inputs = {}
     for column, quarters in resolved_quarters.items():
         df = pd.DataFrame.from_dict(quarters, orient="index")
         df.index = pd.to_datetime(df.index) + pd.Timedelta(days=1)
-        fields = (
-            GROWTH_FIELD_GROUPS[column]
-            if column == "revenue"
-            else XPS_FIELD_GROUPS[column]
-        )
+        fields = fields_by_metric[column]
         df = df.reindex(columns=list(fields))
         inputs[column] = (
             df["revenue"] / df["weightedAverageShsOutDil"]
@@ -1825,7 +1825,9 @@ def complete_and_roll_xps(xps: XpsSeries, window: int) -> XpsSeries:
 
 def build_xps_series(resolved_quarters: ResolvedXpsQuarters) -> XpsSeries:
     """Roll each metric over its selected quarterly window, preserving failures."""
-    return complete_and_roll_xps(build_quarterly_xps_inputs(resolved_quarters), 4)
+    return complete_and_roll_xps(
+        build_quarterly_xps_inputs(resolved_quarters), QUARTERS_PER_YEAR
+    )
 
 
 async def fetch_xps(
@@ -1842,7 +1844,7 @@ async def fetch_xps(
         return await fetch_token_terminal_monthly_xps(symbol, periods)
 
     periods = q + PRICE_COVERAGE_PADDING
-    input_periods = periods + 3
+    input_periods = periods + (QUARTERS_PER_YEAR - 1)
     resolved_quarters = await fetch_resolved_income_statement_quarters(
         market, symbol, input_periods
     )
@@ -1851,21 +1853,22 @@ async def fetch_xps(
 
 def growth_observation_count(market: Literal["c", "j", "t", "u"]) -> int:
     """Count trailing annual observations across one year, including both endpoints."""
-    return 13 if market == "c" else 5
+    return (MONTHS_PER_YEAR if market == "c" else QUARTERS_PER_YEAR) + 1
 
 
 async def fetch_growth_series(
     market: Literal["c", "j", "t", "u"], symbol: str
 ) -> XpsSeries:
     """Fetch one year of trailing annual metrics, including the starting value."""
-    periods = growth_observation_count(market)
+    observations = growth_observation_count(market)
     if market == "c":
         return await fetch_token_terminal_monthly_xps(
-            symbol, periods, total_revenue=True
+            symbol, observations, total_revenue=True
         )
 
+    input_quarters = observations + (QUARTERS_PER_YEAR - 1)
     quarters = await fetch_resolved_income_statement_quarters(
-        market, symbol, periods + 3, field_groups=GROWTH_FIELD_GROUPS
+        market, symbol, input_quarters, field_groups=GROWTH_FIELD_GROUPS
     )
     return build_xps_series(quarters)
 
