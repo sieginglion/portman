@@ -1739,7 +1739,6 @@ async def resolve_us_income_statement_quarters(
         field_groups=groups,
     )
     resolved_quarters: ResolvedXpsQuarters = {}
-    selected_quarters = {}
     selection_error = None
     for column, metric_quarters in metric_histories.items():
         try:
@@ -1755,14 +1754,16 @@ async def resolve_us_income_statement_quarters(
             logger.warning("Skipping {} for {}: {}", column, symbol, exc)
             continue
         resolved_quarters[column] = selected
-        selected_quarters.update(
-            (anchor_date, aligned_quarters[anchor_date]) for anchor_date in selected
-        )
     if not resolved_quarters:
         assert selection_error is not None
         raise selection_error
 
     if shared.ENABLE_XPS_DIAGNOSTICS:
+        selected_quarters = {
+            anchor_date: aligned_quarters[anchor_date]
+            for quarters in resolved_quarters.values()
+            for anchor_date in quarters
+        }
         record_xps_diagnostics(symbol, selected_quarters)
 
     return resolved_quarters
@@ -1889,8 +1890,7 @@ async def calc_px(
     for column, ratio in (("rps", "ps"), ("eps", "pe")):
         values = xps.get(column, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
         denominator = (
-            values.reindex(values.index.union(index))
-            .sort_index()
+            values.reindex(values.index.union(index, sort=True))
             .ffill()
             .reindex(index)
         )
