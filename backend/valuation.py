@@ -867,9 +867,9 @@ def dedupe_sec_rows(rows: list[dict]) -> pd.DataFrame:
     period_columns = ["start", "end"]
     amendment_mask = df["form"].str.endswith("/A", na=False)
     first_originals = df[~amendment_mask].drop_duplicates(period_columns, keep="first")
-    latest_amendments = df[amendment_mask].drop_duplicates(period_columns, keep="last")
+    amendments = df[amendment_mask]
     return (
-        pd.concat([first_originals, latest_amendments])
+        pd.concat([first_originals, amendments])
         .drop_duplicates(period_columns, keep="last")
         .loc[:, SEC_DEDUPE_COLS]
     )
@@ -906,31 +906,30 @@ def select_sec_fact(
         df["start"].between(min_start, max_start, inclusive="neither")
         & df["end"].between(min_end, max_end, inclusive="neither")
     ]
-    if matches.empty:
-        if log_errors:
+    match_count = len(matches)
+    if match_count == 1:
+        return matches.iloc[0]
+    if log_errors:
+        warning_args = (
+            description,
+            date_str(min_start),
+            date_str(max_start),
+            date_str(min_end),
+            date_str(max_end),
+        )
+        if match_count == 0:
             logger.warning(
                 "SEC fact lookup returned no matches: {} start=({}, {}) end=({}, {})",
-                description,
-                date_str(min_start),
-                date_str(max_start),
-                date_str(min_end),
-                date_str(max_end),
+                *warning_args,
             )
-        return None
-    if len(matches) > 1:
-        if log_errors:
+        else:
             logger.warning(
                 "SEC fact lookup returned multiple matches: {} start=({}, {}) end=({}, {}) matches={}\n{}",
-                description,
-                date_str(min_start),
-                date_str(max_start),
-                date_str(min_end),
-                date_str(max_end),
-                len(matches),
+                *warning_args,
+                match_count,
                 format_sec_candidate_block(matches),
             )
-        return None
-    return matches.iloc[-1]
+    return None
 
 
 def derive_sec_q4_value(
