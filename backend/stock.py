@@ -14,13 +14,13 @@ from .shared import (
     MARKET_TO_TIMEZONE,
     add_suffix,
     gen_dates,
-    get_sorted_values,
     get_today_dividend,
     post_process,
 )
 
 
 def daily_values(start, end, historical, value_key):
+    """Return a date-to-value mapping in calendar order."""
     date_to_value = dict.fromkeys(gen_dates(start, end), 0.0)
     for entry in historical:
         if entry["date"] in date_to_value:
@@ -43,19 +43,14 @@ async def _fetch_fmp_price_history(sess: AsyncClient, symbol: str, start):
     return historical
 
 
-def _normalize_fmp_price_history(historical, start, end, n: int, limited: bool):
-    date_to_value = daily_values(start, end, historical, "close")
-    values = post_process(get_sorted_values(date_to_value), n, limited)
-    return pd.Series(
-        values, index=pd.to_datetime(sorted(date_to_value)[-len(values) :])
-    )
-
-
 async def get_fmp_series(
     sess: AsyncClient, symbol: str, start, end, n: int, limited: bool = False
 ):
     historical = await _fetch_fmp_price_history(sess, symbol, start)
-    return _normalize_fmp_price_history(historical, start, end, n, limited)
+    date_to_value = daily_values(start, end, historical, "close")
+    values = post_process(np.array(list(date_to_value.values())), n, limited)
+    dates = list(date_to_value)[-len(values) :]
+    return pd.Series(values, index=pd.to_datetime(dates))
 
 
 def _market_window(market: Literal["j", "t", "u"], n: int):
@@ -93,8 +88,8 @@ async def get_fmp_dividends(
     date_to_dividend = daily_values(start, now, historical, "adjDividend")
     date_to_dividend[max(date_to_dividend)] = today
     return pd.Series(
-        get_sorted_values(date_to_dividend)[-n:],
-        index=pd.to_datetime(sorted(date_to_dividend)[-n:]),
+        np.array(list(date_to_dividend.values()))[-n:],
+        index=pd.to_datetime(list(date_to_dividend)[-n:]),
     )
 
 

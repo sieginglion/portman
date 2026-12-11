@@ -59,9 +59,9 @@ class TestStock:
         client = RequestClientStub(
             {
                 "historical": [
-                    {"date": "2026-01-01", "close": 100.0},
-                    {"date": "2026-01-03", "close": 120.0},
                     {"date": "2026-01-04", "close": 121.0},
+                    {"date": "2026-01-03", "close": 120.0},
+                    {"date": "2026-01-01", "close": 100.0},
                 ]
             }
         )
@@ -73,6 +73,9 @@ class TestStock:
         )
 
         np.testing.assert_allclose(result, [100.0, 100.0, 121.0, 121.0])
+        pd.testing.assert_index_equal(
+            result.index, pd.date_range(start.date(), periods=4)
+        )
         assert client.requests == [
             (
                 "https://financialmodelingprep.com/api/v3/historical-price-full/2330.TW",
@@ -139,12 +142,13 @@ class TestStock:
             asyncio.run(stock.get_fmp_dividends(client, "u", "AAPL", 1))
 
     def test_get_fmp_dividends_uses_history_and_today_value(self):
-        now = arrow.get("2026-01-03T12:00:00+00:00")
+        now = arrow.get("2026-01-04T12:00:00+00:00")
         client = RequestClientStub(
             {
                 "historical": [
+                    {"date": "2026-01-04", "adjDividend": 1.0},
                     {"date": "2026-01-02", "adjDividend": 1.5},
-                    {"date": "2026-01-03", "adjDividend": 1.0},
+                    {"date": "2026-01-01", "adjDividend": 3.0},
                 ]
             }
         )
@@ -153,9 +157,13 @@ class TestStock:
             patch.object(stock.arrow, "now", return_value=now),
             patch.object(stock, "get_today_dividend", new=AsyncMock(return_value=2.0)),
         ):
-            result = asyncio.run(stock.get_fmp_dividends(client, "u", "AAPL", 2))
+            result = asyncio.run(stock.get_fmp_dividends(client, "u", "AAPL", 3))
 
-        np.testing.assert_allclose(result, [1.5, 2.0])
+        expected = pd.Series(
+            [1.5, 0.0, 2.0],
+            index=pd.DatetimeIndex(["2026-01-02", "2026-01-03", "2026-01-04"]),
+        )
+        pd.testing.assert_series_equal(result, expected)
 
     @pytest.mark.parametrize(
         ("market", "timezone"),
