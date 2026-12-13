@@ -1787,20 +1787,14 @@ async def calc_px(
     )
     price = price.ffill()
     index = price.index
-    if price.empty or pd.isna(price.iloc[0]):
-        raise shared.UnavailableHistoryError("initial price is missing")
     result = pd.DataFrame(index=index)
-    initial_values = []
     for column, ratio in (("rps", "ps"), ("eps", "pe")):
         values = xps.get(column, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
         denominator = (
             values.reindex(values.index.union(index, sort=True)).ffill().reindex(index)
         )
-        initial_values.append(denominator.iloc[0])
         if column == "eps":
             denominator = denominator.where(denominator > 0)
         result[ratio] = price / denominator
         result.attrs[f"{ratio}_dates"] = pd.DatetimeIndex(values.index)
-    if all(pd.isna(value) for value in initial_values):
-        raise shared.UnavailableHistoryError("initial RPS and EPS values are missing")
     return result
