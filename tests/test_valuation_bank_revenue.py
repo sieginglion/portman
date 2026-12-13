@@ -119,7 +119,12 @@ def jpm_responses():
     }
 
 
-def test_jpm_provider_pipeline_resolves_gross_revenue_before_rps(jpm_responses):
+@pytest.mark.parametrize("expense", [0, INTEREST_EXPENSE, -INTEREST_EXPENSE])
+def test_jpm_pipeline_uses_reported_revenues_for_consensus(jpm_responses, expense):
+    entries = jpm_responses["tiingo"][0]["statementData"]["incomeStatement"]
+    interest = next(entry for entry in entries if entry["dataCode"] == "intexp")
+    interest["value"] = expense
+
     async def cached_response(url, params, *, headers=None):
         if "weighted-shares-outstanding" in url:
             key = "simfin_shares"
@@ -153,156 +158,70 @@ def test_jpm_provider_pipeline_resolves_gross_revenue_before_rps(jpm_responses):
     assert aligned.fields["revenue"] == {
         "fmp": GROSS_REVENUE,
         "massive": GROSS_REVENUE,
-        "finnhub": GROSS_REVENUE,
-        "tiingo": None,
-        "simfin": GROSS_REVENUE,
+        "finnhub": None,
+        "tiingo": NET_REVENUE,
+        "simfin": None,
     }
-    assert aligned.fields["epsDiluted"]["tiingo"] == 7.7
+    assert aligned.fields["epsDiluted"]["finnhub"] == 7.7
+    assert aligned.fields["epsDiluted"]["simfin"] == 7.85205
+    assert aligned.fields["weightedAverageShsOutDil"]["finnhub"] == DILUTED_SHARES
+    assert aligned.fields["weightedAverageShsOutDil"]["simfin"] == DILUTED_SHARES
     assert resolved["rps"][QUARTER_END]["revenue"] == GROSS_REVENUE
     inputs = valuation.build_quarterly_xps_inputs(resolved)
     assert inputs["rps"].iloc[0] == pytest.approx(GROSS_REVENUE / DILUTED_SHARES)
-    # Alignment preserves the original provider period for diagnostics.
-    assert source_rows["tiingo"][QUARTER_END]["revenue"] == NET_REVENUE
-
-
-@pytest.mark.parametrize(
-    "expense", [INTEREST_EXPENSE, -INTEREST_EXPENSE, "25113000000"]
-)
-def test_simfin_bank_adds_funding_cost_when_gross_components_are_missing(
-    jpm_responses, expense
-):
-    row = jpm_responses["simfin"][0]["statements"][0]["data"][0]
-    row.pop("Total Interest Income")
-    row.pop("Total Non-Interest Income")
-    row["Total Interest Expense"] = expense
-
-    result = valuation.normalize_simfin_income_statement_rows(
-        jpm_responses["simfin"], jpm_responses["simfin_shares"]
-    )[QUARTER_END]
-
-    assert result["revenue"] == GROSS_REVENUE
-    assert result["is_bank"] is True
-
-
-def test_simfin_bank_uses_gross_components_without_adding_expense_twice(jpm_responses):
-    row = jpm_responses["simfin"][0]["statements"][0]["data"][0]
-    row["Net Revenue"] = 1
-    row["Total Interest Expense"] = -999
-
-    result = valuation.normalize_simfin_income_statement_rows(
-        jpm_responses["simfin"], jpm_responses["simfin_shares"]
-    )[QUARTER_END]
-
-    assert result["revenue"] == GROSS_REVENUE
-
-
-def test_simfin_bank_does_not_substitute_net_revenue_for_missing_gross(jpm_responses):
-    row = jpm_responses["simfin"][0]["statements"][0]["data"][0]
-    row.pop("Total Non-Interest Income")
-    row.pop("Total Interest Expense")
-
-    result = valuation.normalize_simfin_income_statement_rows(
-        jpm_responses["simfin"], jpm_responses["simfin_shares"]
-    )[QUARTER_END]
-
-    assert result["revenue"] is None
-    assert result["weightedAverageShsOutDil"] == DILUTED_SHARES
-    assert result["epsDiluted"] == 7.85205
-
-
-@pytest.mark.parametrize("bank_source", ["finnhub", "simfin"])
-@pytest.mark.parametrize("expense", [INTEREST_EXPENSE, -INTEREST_EXPENSE, 0, None])
-def test_tiingo_bank_revenue_requires_a_usable_funding_cost(
-    bank_source: str, expense: int | None
-):
-    source_rows: valuation.IncomeStatementSources = {
-        bank_source: {QUARTER_END: {"is_bank": True}},
-        "tiingo": {
-            QUARTER_END: {
-                "revenue": NET_REVENUE,
-                "interestExpense": expense,
-                "weightedAverageShsOutDil": DILUTED_SHARES,
-                "epsDiluted": 7.7,
-            }
-        },
+    assert source_rows["tiingo"][QUARTER_END] == {
+        "revenue": NET_REVENUE,
+        "weightedAverageShsOutDil": DILUTED_SHARES,
+        "epsDiluted": 7.7,
     }
-    with patch.object(valuation, "ENABLED_US_INCOME_STATEMENT_SOURCES", bank_sources()):
-        aligned = valuation.build_aligned_source_quarters(source_rows)[QUARTER_END]
-
-    expected = GROSS_REVENUE if expense else None
-    assert aligned.fields["revenue"]["tiingo"] == expected
-    assert aligned.fields["epsDiluted"]["tiingo"] == 7.7
-    assert aligned.fields["weightedAverageShsOutDil"]["tiingo"] == DILUTED_SHARES
 
 
-def test_nonbank_interest_expense_is_not_added_to_tiingo_revenue():
-    source_rows: valuation.IncomeStatementSources = {
-        "simfin": {QUARTER_END: {"revenue": 100}},
-        "tiingo": {QUARTER_END: {"revenue": 100, "interestExpense": 10}},
-    }
-    with patch.object(valuation, "ENABLED_US_INCOME_STATEMENT_SOURCES", bank_sources()):
-        aligned = valuation.build_aligned_source_quarters(source_rows)[QUARTER_END]
-
-    assert aligned.fields["revenue"]["tiingo"] == 100
-
-
-def test_bank_classification_applies_to_quarters_without_a_bank_provider_row():
+def test_alignment_ignores_legacy_bank_metadata_across_quarters():
     source_rows: valuation.IncomeStatementSources = {
         "finnhub": {"2026-03-31": {"is_bank": True}},
-        "tiingo": {QUARTER_END: {"revenue": NET_REVENUE, "interestExpense": 0}},
-    }
-    with patch.object(valuation, "ENABLED_US_INCOME_STATEMENT_SOURCES", bank_sources()):
-        aligned = valuation.build_aligned_source_quarters(source_rows)[QUARTER_END]
-
-    assert aligned.fields["revenue"]["tiingo"] is None
-
-
-def test_bank_revenue_conversion_respects_existing_fiscal_date_alignment():
-    source_rows: valuation.IncomeStatementSources = {
-        "finnhub": {"2026-06-27": {"is_bank": True}},
         "tiingo": {
-            QUARTER_END: {
-                "revenue": NET_REVENUE,
-                "interestExpense": INTEREST_EXPENSE,
-            }
+            "2026-03-31": {"revenue": 100, "interestExpense": 10},
+            QUARTER_END: {"revenue": 120, "interestExpense": 0},
         },
     }
     with patch.object(valuation, "ENABLED_US_INCOME_STATEMENT_SOURCES", bank_sources()):
         aligned = valuation.build_aligned_source_quarters(source_rows)
 
-    assert len(aligned) == 1
-    assert aligned["2026-06-27"].fields["revenue"]["tiingo"] == GROSS_REVENUE
+    assert aligned["2026-03-31"].fields["revenue"]["tiingo"] == 100
+    assert aligned[QUARTER_END].fields["revenue"]["tiingo"] == 120
 
 
-def test_finnhub_missing_bank_components_remain_unavailable(jpm_responses):
-    jpm_responses["finnhub"]["financials"][0].pop("bankNonInterestIncome")
+@pytest.mark.parametrize(
+    ("revenue", "expected"), [(100, 100_000_000), (0, None), (-1, None)]
+)
+def test_finnhub_uses_standard_revenue_for_banks(jpm_responses, revenue, expected):
+    jpm_responses["finnhub"]["financials"][0]["revenue"] = revenue
     with patch.object(
         valuation.shared,
         "cached_get",
         new=AsyncMock(return_value=json.dumps(jpm_responses["finnhub"])),
     ):
-        result = asyncio.run(valuation.fetch_finnhub_income_statements("JPM", 1))
+        rows = asyncio.run(valuation.fetch_finnhub_income_statements("JPM", 1))
 
-    assert result[QUARTER_END]["revenue"] is None
-    assert result[QUARTER_END]["is_bank"] is True
-    assert result[QUARTER_END]["epsDiluted"] == 7.7
-
-
-def test_zero_finnhub_bank_placeholders_do_not_classify_an_ordinary_company():
-    payload = {
-        "financials": [
-            {
-                "period": QUARTER_END,
-                "revenue": 100,
-                "bankInterestIncome": 0,
-                "bankNonInterestIncome": 0,
-            }
-        ]
+    assert rows[QUARTER_END] == {
+        "revenue": expected,
+        "weightedAverageShsOutDil": DILUTED_SHARES,
+        "epsDiluted": 7.7,
     }
-    with patch.object(
-        valuation.shared, "cached_get", new=AsyncMock(return_value=json.dumps(payload))
-    ):
-        result = asyncio.run(valuation.fetch_finnhub_income_statements("AAPL", 1))
 
-    assert result[QUARTER_END]["revenue"] == 100_000_000
-    assert "is_bank" not in result[QUARTER_END]
+
+@pytest.mark.parametrize(("revenue", "expected"), [("100", 100), (0, None), (-1, None)])
+def test_simfin_uses_standard_revenue_for_banks(jpm_responses, revenue, expected):
+    row = jpm_responses["simfin"][0]["statements"][0]["data"][0]
+    row["Revenue"] = revenue
+
+    rows = valuation.normalize_simfin_income_statement_rows(
+        jpm_responses["simfin"], jpm_responses["simfin_shares"]
+    )
+
+    assert rows[QUARTER_END] == {
+        "revenue": expected,
+        "weightedAverageShsOutDil": DILUTED_SHARES,
+        "epsDiluted": 7.85205,
+        "quarter": "Q2",
+    }

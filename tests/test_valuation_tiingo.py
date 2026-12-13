@@ -524,13 +524,13 @@ assert valuation.us_income_statement_source_order(include_sec=True) == (
             }
         }
 
-    def test_finnhub_last_selected_duplicate_replaces_bank_metadata(self):
+    def test_finnhub_last_selected_duplicate_replaces_entire_row(self):
         payload = {
             "financials": [
                 {
                     "period": "2025-12-31",
-                    "bankInterestIncome": 10,
-                    "bankNonInterestIncome": 20,
+                    "revenue": 30,
+                    "dilutedEPS": 1.5,
                 },
                 {"period": "2025-12-31", "revenue": 40},
                 {"period": "2025-09-30", "revenue": 50},

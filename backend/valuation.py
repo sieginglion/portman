@@ -35,11 +35,11 @@ PRICE_COVERAGE_PADDING = 1
 START_DATE_PADDING = 1
 # Extra provider history when the newest US quarter lacks consensus.
 US_LATEST_PADDING = 1
-SOURCE_DIFF_THRESHOLD = 0.065
+SOURCE_DIFF_THRESHOLD = 0.134
 # SimFin can round fiscal period ends to calendar month ends: QCOM's 2024-06-23
 # quarter appears as 2024-06-30 with identical revenue. Allow less than 30 days so
 # these rows align instead of creating extra quarters with only one source.
-MAX_DATE_MATCH_DIFFERENCE_DAYS = 30
+MAX_DATE_MATCH_DIFFERENCE_DAYS = 14
 EPS_ABS_TOLERANCE = 0.02
 FINNHUB_MILLION_SCALE = 1_000_000
 
@@ -160,8 +160,6 @@ def us_income_statement_source_order(
     return (*names, *SEC_REFERENCE_SOURCES) if include_sec else names
 
 
-# Bank revenue includes interest income before funding costs. Interest expense
-# stays outside the RPS numerator, matching FMP and Massive's gross convention.
 BASE_XPS_FIELDS = ("revenue", "weightedAverageShsOutDil")
 EPS_XPS_FIELD = "epsDiluted"
 ALL_XPS_FIELDS = (*BASE_XPS_FIELDS, EPS_XPS_FIELD)
@@ -463,32 +461,6 @@ def to_source_number(value: object) -> int | float | None:
     return int(number) if number.is_integer() else number
 
 
-def bank_gross_revenue(
-    interest_income: object,
-    noninterest_income: object,
-    *,
-    net_revenue: object = None,
-    interest_expense: object = None,
-) -> int | float | None:
-    """Use gross bank income, or add funding costs back to net revenue."""
-    interest = to_source_number(interest_income)
-    noninterest = to_source_number(noninterest_income)
-    net = to_source_number(net_revenue)
-    expense = to_source_number(interest_expense)
-    if has_source_field_value(interest) and has_source_field_value(noninterest):
-        revenue = interest + noninterest
-    elif has_source_field_value(net) and has_source_field_value(expense):
-        # Providers represent expense as either a positive cost or a negative flow.
-        revenue = net + abs(expense)
-    else:
-        return None
-    return (
-        sanitize_source_field_value("revenue", revenue)
-        if has_source_field_value(revenue)
-        else None
-    )
-
-
 def parse_timestamp(value: object) -> pd.Timestamp | None:
     if not isinstance(value, (str, int, float, date)):
         return None
@@ -753,36 +725,7 @@ def build_aligned_source_quarters(
         align_source_rows(
             aligned_quarters, source_name, source_rows.get(source_name, {})
         )
-    is_bank = any(
-        period.row.get("is_bank") is True
-        for quarter in aligned_quarters.values()
-        for periods in quarter.source_periods.values()
-        for period in periods
-    )
-    for quarter in aligned_quarters.values():
-        normalize_bank_quarter_revenues(quarter, is_bank=is_bank)
     return dict(sorted(aligned_quarters.items()))
-
-
-def normalize_bank_quarter_revenues(quarter: AlignedQuarter, *, is_bank: bool) -> None:
-    """Convert Tiingo's bank net revenue only when its funding cost is usable."""
-    if not is_bank or "tiingo" not in quarter.source_periods:
-        return
-    tiingo_row = quarter.source_periods["tiingo"][-1].row
-    expense = to_source_number(tiingo_row.get("interestExpense"))
-    # Tiingo returns zero for JPM's already-netted funding expense. Treat a zero
-    # as unavailable here rather than allowing net revenue into gross consensus.
-    revenue = (
-        bank_gross_revenue(
-            None,
-            None,
-            net_revenue=tiingo_row.get("revenue"),
-            interest_expense=expense,
-        )
-        if has_source_field_value(expense) and expense != 0
-        else None
-    )
-    quarter.fields.setdefault("revenue", {})["tiingo"] = revenue
 
 
 def select_latest_required_quarters[T](
@@ -1111,33 +1054,17 @@ async def fetch_finnhub_income_statements(symbol: str, periods: int) -> dict[str
         key=lambda row: row["period"],
         reverse=True,
     )[:periods]
-    for row in rows:
-        if any(
-            has_source_field_value(value := to_source_number(row.get(field)))
-            and value != 0
-            for field in ("bankInterestIncome", "bankNonInterestIncome")
-        ):
-            row["is_bank"] = True
-            row["revenue"] = bank_gross_revenue(
-                row.get("bankInterestIncome"), row.get("bankNonInterestIncome")
-            )
-    normalized_rows = normalize_income_statement_rows(
+    return normalize_income_statement_rows(
         rows,
         field_map=xps_field_map("dilutedAverageSharesOutstanding", "dilutedEPS"),
         date_field="period",
-        metadata_fields={"is_bank": "is_bank"},
         base_field_scale=FINNHUB_MILLION_SCALE,
     )
-    for row in normalized_rows.values():
-        if row["is_bank"] is None:
-            del row["is_bank"]
-    return normalized_rows
 
 
 def normalize_tiingo_income_statement_rows(statements: list[dict]) -> dict[str, dict]:
     """Normalize Tiingo's nested quarterly income-statement response."""
     rows = []
-    field_map = xps_field_map("shareswaDil", "epsDil")
     for statement in statements:
         if normalize_fiscal_quarter(statement.get("quarter")) is None:
             continue
@@ -1153,17 +1080,11 @@ def normalize_tiingo_income_statement_rows(statements: list[dict]) -> dict[str, 
             if isinstance(entry, dict) and entry.get("dataCode") is not None
         }
         rows.append({"date": statement["date"], **values})
-    normalized_rows = normalize_income_statement_rows(
+    return normalize_income_statement_rows(
         rows,
-        field_map=field_map,
+        field_map=xps_field_map("shareswaDil", "epsDil"),
         date_field="date",
-        metadata_fields={"interestExpense": "intexp"},
     )
-    for row in normalized_rows.values():
-        expense = to_source_number(row.pop("interestExpense"))
-        if has_source_field_value(expense):
-            row["interestExpense"] = expense
-    return normalized_rows
 
 
 async def fetch_tiingo_income_statements(symbol: str, periods: int) -> dict[str, dict]:
@@ -1192,7 +1113,6 @@ def normalize_simfin_income_statement_rows(
     }
     rows = []
     for company in companies:
-        # Insurance revenue is passed through without a bank-like correction.
         # PGR matched reported revenue, but Allstate checks found A&H premiums
         # missing from revenue and investment-gains values matching pension
         # expense. Other providers also differ in investment income treatment.
@@ -1240,37 +1160,21 @@ def normalize_simfin_income_statement_rows(
                     and has_source_field_value(shares)
                 ):
                     eps = round(earnings / shares, 6)
-                is_bank = company.get("template") == "BANKS"
-                revenue = (
-                    bank_gross_revenue(
-                        row.get("Total Interest Income"),
-                        row.get("Total Non-Interest Income"),
-                        net_revenue=row.get("Net Revenue"),
-                        interest_expense=row.get("Total Interest Expense"),
-                    )
-                    if is_bank
-                    else to_source_number(row.get(revenue_field))
-                )
                 rows.append(
                     {
                         "date": row.get("Report Date"),
                         "quarter": quarter,
-                        "revenue": revenue,
+                        "revenue": to_source_number(row.get(revenue_field)),
                         "weightedAverageShsOutDil": shares,
                         EPS_XPS_FIELD: eps,
-                        "is_bank": True if is_bank else None,
                     }
                 )
-    normalized_rows = normalize_income_statement_rows(
+    return normalize_income_statement_rows(
         rows,
         field_map=xps_field_map("weightedAverageShsOutDil", EPS_XPS_FIELD),
         date_field="date",
-        metadata_fields={"quarter": "quarter", "is_bank": "is_bank"},
+        metadata_fields={"quarter": "quarter"},
     )
-    for row in normalized_rows.values():
-        if row.get("is_bank") is None:
-            row.pop("is_bank")
-    return normalized_rows
 
 
 async def fetch_simfin_income_statements(symbol: str, periods: int) -> dict[str, dict]:
@@ -1890,9 +1794,7 @@ async def calc_px(
     for column, ratio in (("rps", "ps"), ("eps", "pe")):
         values = xps.get(column, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
         denominator = (
-            values.reindex(values.index.union(index, sort=True))
-            .ffill()
-            .reindex(index)
+            values.reindex(values.index.union(index, sort=True)).ffill().reindex(index)
         )
         initial_values.append(denominator.iloc[0])
         if column == "eps":
