@@ -466,8 +466,10 @@ class TestScoresRoute:
         ("values", "expected"),
         [
             ({"ps": [None, 1], "pe": [1, 1]}, [None, 0.0]),
+            ({"ps": [1, None, 1], "pe": [1, 1, 1]}, [None, 0.0]),
             ({"ps": [1, 1], "pe": [None, 1]}, [0.0, None]),
             ({"ps": [1, 1, 1], "pe": [1, None, 1]}, [0.0, None]),
+            ({"ps": [1, None], "pe": [None, 1]}, [None, None]),
         ],
     )
     def test_stock_scores_allow_either_multiple_to_be_unavailable(
@@ -553,16 +555,23 @@ class TestMultiplesRoute:
         assert response.status_code == 200
         assert response.json() == expected
 
-    def test_unexpected_history_errors_propagate(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ValueError("invalid prices"),
+            shared.UnavailableHistoryError("need 182 days of price history, found 25"),
+        ],
+    )
+    def test_history_errors_propagate(self, error):
         with (
-            patch.object(
-                valuation, "calc_px", side_effect=ValueError("invalid prices")
-            ),
-            pytest.raises(ValueError, match="invalid prices"),
+            patch.object(valuation, "calc_px", side_effect=error),
+            pytest.raises(type(error)) as raised,
         ):
             TestClient(main.app).get(
                 "/multiples", params={"market": "u", "symbol": "A", "q": 4}
             )
+
+        assert raised.value is error
 
     def test_bitcoin_returns_the_raw_proxy_in_the_ps_slot(self):
         series = pd.Series([1.35, None, 0.92, float("inf")])

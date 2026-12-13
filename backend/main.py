@@ -185,7 +185,7 @@ async def get_scores(
     df = await valuation.calc_px(market, symbol, q)
     ps, pe = df["ps"], df["pe"]
     return (
-        None if pd.isna(ps.iloc[0]) else calc_fraction_above_latest(ps),
+        None if ps.isna().any() else calc_fraction_above_latest(ps),
         None if pe.isna().any() else calc_fraction_above_latest(pe),
     )
 
@@ -202,14 +202,11 @@ async def get_multiples(
     q: Annotated[int, fastapi.Query(gt=0)],
 ) -> dict[str, list[float | None]]:
     """Return raw daily valuation multiples with nulls for unavailable values."""
-    try:
-        if is_btc(market, symbol):
-            proxy = await get_btc_valuation_proxy(q)
-            return {"ps": serialize_valuation_values(proxy), "pe": []}
-        history = await valuation.calc_px(market, symbol, q)
-    except shared.UnavailableHistoryError:
-        return {"ps": [], "pe": []}
+    if is_btc(market, symbol):
+        proxy = await get_btc_valuation_proxy(q)
+        return {"ps": serialize_valuation_values(proxy), "pe": []}
 
+    history = await valuation.calc_px(market, symbol, q)
     return {
         "ps": serialize_valuation_values(history["ps"]),
         "pe": serialize_valuation_values(history["pe"]),

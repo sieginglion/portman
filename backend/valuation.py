@@ -1785,7 +1785,6 @@ async def calc_px(
         shared.get_price_series(market, symbol, 91 * q, False, adjust_dividends=False),
         fetch_xps(market, symbol, q),
     )
-    price = price.ffill()
     index = price.index
     result = pd.DataFrame(index=index)
     for column, ratio in (("rps", "ps"), ("eps", "pe")):
